@@ -1,0 +1,179 @@
+import Cocoa
+import Carbon
+
+// MARK: - Bla-og-slipp
+// Mens ⇧⌘ holdes blar hvert trykk til neste element. Slipp = lim inn, slipp med ⌥ = skriv som tastetrykk.
+
+final class Picker {
+    enum Kind { case history, passwords }
+
+    struct Session {
+        let kind: Kind
+        let title: String
+        let count: Int
+        let label: (Int) -> String              // det som vises i overlayet
+        let commit: (Int, Bool) -> Void         // (indeks, skriv som tastetrykk)
+        let save: ((Int) -> Void)?              // P: lagre i passordlista
+        let remove: ((Int) -> Void)?            // ⌫: fjern fra lista
+    }
+
+    private var session: Session?
+    private var order: [Int] = []   // gjenværende indekser i økten (⌫ fjerner herfra)
+    private var index = 0
+    private var timer: Timer?
+    private var tempKeys: [UInt32] = []
+    private let panel = OverlayPanel()
+
+    var activeKind: Kind? { session?.kind }
+
+    func begin(_ s: Session) {
+        guard session == nil else { return }
+        guard s.count > 0 else { NSSound.beep(); return }
+        session = s
+        order = Array(0..<s.count)
+        index = 0
+
+        // Midlertidige taster så lenge økten varer (⌥ kan holdes nede mens man blar videre)
+        let shiftCmd = shiftKey | cmdKey
+        let nextKey = s.kind == .history ? kVK_ANSI_V : kVK_ANSI_B
+        let hk = HotKeys.shared
+        tempKeys = [
+            hk.register(nextKey, shiftCmd | optionKey) { [weak self] in self?.advance() },
+            hk.register(kVK_Escape, shiftCmd) { [weak self] in _ = self?.end() },
+        ].compactMap { $0 }
+        if s.remove != nil {
+            tempKeys += [hk.register(kVK_Delete, shiftCmd) { [weak self] in self?.removePressed() }].compactMap { $0 }
+        }
+        if s.save != nil {
+            tempKeys += [
+                hk.register(kVK_ANSI_P, shiftCmd) { [weak self] in self?.savePressed() },
+                hk.register(kVK_ANSI_P, shiftCmd | optionKey) { [weak self] in self?.savePressed() },
+            ].compactMap { $0 }
+        }
+
+        let t = Timer(timeInterval: 0.03, repeats: true) { [weak self] _ in self?.checkModifiers() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+        show()
+    }
+
+    func advance() {
+        guard session != nil else { return }
+        index = (index + 1) % order.count
+        show()
+    }
+
+    private func show() {
+        guard let s = session else { return }
+        var hint = "Slipp: lim inn  ·  ⌥: skriv"
+        if s.save != nil { hint += "  ·  P: lagre som passord" }
+        if s.remove != nil { hint += "  ·  ⌫: fjern" }
+        hint += "  ·  Esc: avbryt"
+        panel.show(header: "\(s.title)  \(index + 1)/\(order.count)", body: s.label(order[index]), hint: hint)
+    }
+
+    private func checkModifiers() {
+        let flags = CGEventSource.flagsState(.combinedSessionState)
+        guard !(flags.contains(.maskShift) && flags.contains(.maskCommand)) else { return }
+        let typeIt = flags.contains(.maskAlternate)
+        if let (s, i) = end() { s.commit(i, typeIt) }
+    }
+
+    private func removePressed() {
+        guard let s = session else { return }
+        s.remove?(order.remove(at: index))
+        if order.isEmpty { _ = end(); return }
+        index = min(index, order.count - 1)
+        show()
+    }
+
+    private func savePressed() {
+        if let (s, i) = end() { s.save?(i) }
+    }
+
+    private func end() -> (Session, Int)? {
+        guard let s = session else { return nil }
+        timer?.invalidate()
+        timer = nil
+        tempKeys.forEach { HotKeys.shared.unregister($0) }
+        tempKeys = []
+        panel.orderOut(nil)
+        session = nil
+        return (s, order[index])
+    }
+}
+
+// MARK: - Flytende overlay som aldri tar fokus
+
+final class OverlayPanel: NSPanel {
+    private let width: CGFloat = 460
+    private let headerLabel = NSTextField(labelWithString: "")
+    private let bodyLabel = NSTextField(wrappingLabelWithString: "")
+    private let hintLabel = NSTextField(labelWithString: "")
+    private let effect = NSVisualEffectView()
+
+    init() {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 460, height: 100),
+                   styleMask: [.nonactivatingPanel, .borderless], backing: .buffered, defer: true)
+        isFloatingPanel = true
+        level = .popUpMenu
+        hidesOnDeactivate = false
+        ignoresMouseEvents = true
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        sharingType = .none   // vises ikke i skjermopptak/-deling
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+
+        effect.material = .hudWindow
+        effect.blendingMode = .behindWindow
+        effect.state = .active
+        effect.wantsLayer = true
+        effect.layer?.cornerRadius = 12
+        effect.layer?.masksToBounds = true
+        contentView = effect
+
+        headerLabel.font = .systemFont(ofSize: 11, weight: .semibold)
+        headerLabel.textColor = .secondaryLabelColor
+        bodyLabel.font = .systemFont(ofSize: 14)
+        bodyLabel.maximumNumberOfLines = 6
+        bodyLabel.lineBreakMode = .byTruncatingTail
+        bodyLabel.cell?.truncatesLastVisibleLine = true
+        bodyLabel.preferredMaxLayoutWidth = width - 32
+        hintLabel.font = .systemFont(ofSize: 10)
+        hintLabel.textColor = .tertiaryLabelColor
+
+        let stack = NSStackView(views: [headerLabel, bodyLabel, hintLabel])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 16)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        effect.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: effect.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: effect.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: effect.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: effect.bottomAnchor),
+            effect.widthAnchor.constraint(equalToConstant: width),
+        ])
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    func show(header: String, body: String, hint: String) {
+        headerLabel.stringValue = header
+        bodyLabel.stringValue = body.count > 600 ? String(body.prefix(600)) + "…" : body
+        hintLabel.stringValue = hint
+        effect.layoutSubtreeIfNeeded()
+        setContentSize(effect.fittingSize)
+
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+        if let f = screen?.visibleFrame {
+            setFrameOrigin(NSPoint(x: f.midX - frame.width / 2, y: f.midY + f.height * 0.1))
+        }
+        orderFrontRegardless()
+    }
+}

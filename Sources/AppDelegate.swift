@@ -1,0 +1,417 @@
+import Cocoa
+import Carbon
+import ServiceManagement
+
+// MARK: - App
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    var statusItem: NSStatusItem!
+    let typer = Typer()
+    let history = ClipboardHistory()
+    let passwords = PasswordStore()
+    let picker = Picker()
+    var passwordWindow: PasswordWindowController?
+    let historyMenu = NSMenu()
+    var loginItem: NSMenuItem?
+    var escMonitor: Any?
+    var busy = false
+    let defaults = UserDefaults.standard
+
+    var delayMs: Int {
+        get { defaults.object(forKey: "delayMs") as? Int ?? 12 }
+        set { defaults.set(newValue, forKey: "delayMs") }
+    }
+    var countdownSeconds: Int {
+        get { defaults.object(forKey: "countdown") as? Int ?? 2 }
+        set { defaults.set(newValue, forKey: "countdown") }
+    }
+    var target: Target {
+        get { Target(rawValue: defaults.string(forKey: "target") ?? "") ?? .norwegian }
+        set { defaults.set(newValue.rawValue, forKey: "target") }
+    }
+    var unicodeOnly: Bool {
+        get { defaults.bool(forKey: "unicodeOnly") }
+        set { defaults.set(newValue, forKey: "unicodeOnly") }
+    }
+    var swapISO: Bool {
+        get { defaults.bool(forKey: "swapISO") }
+        set { defaults.set(newValue, forKey: "swapISO") }
+    }
+    var altGrAsCtrlAlt: Bool {
+        get { defaults.bool(forKey: "altGrCtrlAlt") }
+        set { defaults.set(newValue, forKey: "altGrCtrlAlt") }
+    }
+    var launchAtLogin: Bool { SMAppService.mainApp.status == .enabled }
+    var clearAfter: Bool {
+        get { defaults.bool(forKey: "clearAfter") }
+        set { defaults.set(newValue, forKey: "clearAfter") }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        showIdle()
+        buildMenu()
+        buildMainMenu()
+        registerHotKeys()
+        history.start()
+        if !defaults.bool(forKey: "loginItemInitialized") {   // slås på ved første oppstart
+            defaults.set(true, forKey: "loginItemInitialized")
+            try? SMAppService.mainApp.register()
+            buildMenu()
+        }
+        passwords.onPasswordSaved = { [weak self] pw in self?.forgetPassword(pw) }
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(opts)
+    }
+
+    // MARK: Menylinje
+
+    func showIdle() {
+        statusItem.button?.title = ""
+        statusItem.button?.image = NSImage(systemSymbolName: "bolt.shield.fill", accessibilityDescription: "ClipTyper")
+            ?? NSImage(systemSymbolName: "keyboard", accessibilityDescription: "ClipTyper")
+    }
+
+    func showTitle(_ t: String) {
+        statusItem.button?.image = nil
+        statusItem.button?.title = t
+    }
+
+    private func item(_ title: String, _ action: Selector?, tag: Int = 0, on: Bool = false, enabled: Bool = true) -> NSMenuItem {
+        let it = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        it.target = self
+        it.tag = tag
+        it.state = on ? .on : .off
+        it.isEnabled = enabled
+        return it
+    }
+
+    func buildMenu() {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+
+        menu.addItem(item("Skriv utklippstavlen  (⌃⌥⌘V)", #selector(typeFromMenu)))
+        menu.addItem(item("Historikk  (⇧⌘V)", nil, enabled: false))
+        let removeItem = NSMenuItem(title: "   Fjern element", action: nil, keyEquivalent: "")
+        historyMenu.delegate = self
+        removeItem.submenu = historyMenu
+        menu.addItem(removeItem)
+        menu.addItem(item("   Tøm historikken", #selector(clearHistory)))
+        menu.addItem(item("Passordliste  (⇧⌘B)", nil, enabled: false))
+        menu.addItem(item("   Administrer…", #selector(showPasswords)))
+        menu.addItem(.separator())
+
+        menu.addItem(item("Oppsett på målmaskinen:", nil, enabled: false))
+        menu.addItem(item("   Norsk  (Windows App: Scancode)", #selector(setTarget(_:)), tag: 1, on: target == .norwegian))
+        menu.addItem(item("   Engelsk US  (Windows App: Scancode)", #selector(setTarget(_:)), tag: 2, on: target == .us))
+        menu.addItem(item("   Som Mac-en  (Windows App: Unicode)", #selector(setTarget(_:)), tag: 0, on: target == .mac))
+        menu.addItem(.separator())
+
+        let delayItem = NSMenuItem(title: "Pause mellom taster", action: nil, keyEquivalent: "")
+        let delayMenu = NSMenu()
+        for ms in [5, 12, 25, 50] {
+            delayMenu.addItem(item("\(ms) ms", #selector(setDelay(_:)), tag: ms, on: ms == delayMs))
+        }
+        delayItem.submenu = delayMenu
+        menu.addItem(delayItem)
+
+        let cdItem = NSMenuItem(title: "Nedtelling (fra meny)", action: nil, keyEquivalent: "")
+        let cdMenu = NSMenu()
+        for s in [1, 2, 3, 5] {
+            cdMenu.addItem(item("\(s) sek", #selector(setCountdown(_:)), tag: s, on: s == countdownSeconds))
+        }
+        cdItem.submenu = cdMenu
+        menu.addItem(cdItem)
+
+        let advItem = NSMenuItem(title: "Avansert", action: nil, keyEquivalent: "")
+        let adv = NSMenu()
+        adv.autoenablesItems = false
+        adv.addItem(item("Bytt §- og <-tasten", #selector(toggleSwapISO), on: swapISO, enabled: target != .mac))
+        adv.addItem(item("AltGr som Ctrl+Alt", #selector(toggleAltGr), on: altGrAsCtrlAlt, enabled: target == .norwegian))
+        adv.addItem(item("Send som ren Unicode-tekst", #selector(toggleUnicode), on: unicodeOnly, enabled: target == .mac))
+        advItem.submenu = adv
+        menu.addItem(advItem)
+
+        menu.addItem(item("Tøm utklippstavlen etterpå", #selector(toggleClear), on: clearAfter))
+        menu.addItem(.separator())
+        let login = item("Start ved innlogging", #selector(toggleLaunchAtLogin), on: launchAtLogin)
+        loginItem = login
+        menu.addItem(login)
+        menu.addItem(.separator())
+        menu.addItem(item("Esc avbryter skriving", nil, enabled: false))
+        menu.addItem(item("Hold ⌥ ved slipp av ⇧⌘V/⇧⌘B for å skrive som tastetrykk", nil, enabled: false))
+        let quit = NSMenuItem(title: "Avslutt", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(quit)
+
+        menu.delegate = self
+        statusItem.menu = menu
+    }
+
+    /// Usynlig hovedmeny – uten den virker ikke ⌘V/⌘C/⌘A i tekstfeltene
+    func buildMainMenu() {
+        let main = NSMenu()
+        let editItem = NSMenuItem()
+        let edit = NSMenu(title: "Rediger")
+        edit.addItem(withTitle: "Angre", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Klipp ut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Kopier", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Lim inn", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Merk alt", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(withTitle: "Lukk", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        editItem.submenu = edit
+        main.addItem(editItem)
+        NSApp.mainMenu = main
+    }
+
+    @objc func setTarget(_ sender: NSMenuItem) {
+        target = [0: Target.mac, 1: .norwegian, 2: .us][sender.tag] ?? .norwegian
+        buildMenu()
+    }
+    @objc func setDelay(_ sender: NSMenuItem) { delayMs = sender.tag; buildMenu() }
+    @objc func setCountdown(_ sender: NSMenuItem) { countdownSeconds = sender.tag; buildMenu() }
+    @objc func toggleUnicode() { unicodeOnly.toggle(); buildMenu() }
+    @objc func toggleSwapISO() { swapISO.toggle(); buildMenu() }
+    @objc func toggleAltGr() { altGrAsCtrlAlt.toggle(); buildMenu() }
+    @objc func toggleClear() { clearAfter.toggle(); buildMenu() }
+    @objc func clearHistory() { history.clear() }
+
+    @objc func toggleLaunchAtLogin() {
+        do {
+            if launchAtLogin { try SMAppService.mainApp.unregister() } else { try SMAppService.mainApp.register() }
+        } catch {
+            alert("Kunne ikke endre oppstart ved innlogging", error.localizedDescription)
+        }
+        buildMenu()
+    }
+
+    /// Undermenyen bygges hver gang den åpnes, så den alltid viser gjeldende historikk
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        // Statusen oppdateres asynkront etter register() – og kan endres i Systeminnstillinger
+        loginItem?.state = launchAtLogin ? .on : .off
+        guard menu === historyMenu else { return }
+        menu.removeAllItems()
+        history.poll()
+        if history.items.isEmpty { menu.addItem(item("Historikken er tom", nil, enabled: false)) }
+        for clip in history.items {
+            var title = clip.concealed ? "••••••" : clip.text
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "\n", with: " ⏎ ")
+            if title.count > 50 { title = String(title.prefix(50)) + "…" }
+            let it = item(title, #selector(removeHistoryItem(_:)))
+            it.representedObject = clip.text
+            menu.addItem(it)
+        }
+    }
+
+    @objc func removeHistoryItem(_ sender: NSMenuItem) {
+        if let text = sender.representedObject as? String { history.remove(text: text) }
+    }
+
+    @objc func showPasswords() {
+        if passwordWindow == nil { passwordWindow = PasswordWindowController(store: passwords) }
+        passwordWindow?.present()
+    }
+
+    // MARK: Hurtigtaster
+
+    func registerHotKeys() {
+        let hk = HotKeys.shared
+        hk.register(kVK_ANSI_V, cmdKey | optionKey | controlKey) { [weak self] in self?.start(countdown: 0) }
+        hk.register(kVK_ANSI_V, cmdKey | shiftKey) { [weak self] in self?.pickHistory() }
+        hk.register(kVK_ANSI_B, cmdKey | shiftKey) { [weak self] in self?.pickPassword() }
+    }
+
+    // MARK: Bla-og-slipp
+
+    func pickHistory() {
+        if let kind = picker.activeKind {
+            if kind == .history { picker.advance() }
+            return
+        }
+        guard !busy else { return }
+        history.poll()   // få med en kopiering fra de siste 0,3 s
+        let items = history.items
+        picker.begin(Picker.Session(
+            kind: .history, title: "Historikk", count: items.count,
+            label: { items[$0].concealed ? "••••••" : items[$0].text },
+            commit: { [weak self] i, typeIt in self?.deliver(items[i].text, secret: items[i].concealed, typeIt: typeIt) },
+            save: { [weak self] i in self?.saveAsPassword(items[i].text) },
+            remove: { [weak self] i in self?.history.remove(text: items[i].text) }))
+    }
+
+    func pickPassword() {
+        if let kind = picker.activeKind {
+            if kind == .passwords { picker.advance() }
+            return
+        }
+        guard !busy else { return }
+        let entries = passwords.entries
+        picker.begin(Picker.Session(
+            kind: .passwords, title: "Passord", count: entries.count,
+            label: { entries[$0].alias },
+            commit: { [weak self] i, typeIt in
+                guard let self = self else { return }
+                guard let pw = self.passwords.password(for: entries[i].id) else { NSSound.beep(); return }
+                self.deliver(pw, secret: true, typeIt: typeIt)
+            },
+            save: nil, remove: nil))
+    }
+
+    func deliver(_ text: String, secret: Bool, typeIt: Bool) {
+        guard ensureAccessibility() else { return }
+        if typeIt {
+            typeText(text, countdown: 0, secret: secret, clearClipboard: false)
+        } else {
+            paste(text, secret: secret)
+        }
+    }
+
+    /// Legger teksten på utklippstavlen og sender ⌘V. Hemmeligheter merkes og fjernes igjen etterpå.
+    func paste(_ text: String, secret: Bool) {
+        let pb = NSPasteboard.general
+        let saved: [NSPasteboardItem]? = secret ? pb.pasteboardItems?.map { old in
+            let copy = NSPasteboardItem()
+            for t in old.types { if let d = old.data(forType: t) { copy.setData(d, forType: t) } }
+            return copy
+        } : nil
+
+        let item = NSPasteboardItem()
+        item.setString(text, forType: .string)
+        if secret {
+            item.setString("", forType: .concealed)
+            item.setString("", forType: .transient)
+        }
+        pb.clearContents()
+        pb.writeObjects([item])
+        let ourChange = pb.changeCount
+
+        let typer = self.typer
+        DispatchQueue.global(qos: .userInitiated).async {
+            typer.waitForModifierRelease(timeout: 0.5)
+            typer.paste()
+            guard let saved = saved else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                guard pb.changeCount == ourChange else { return }   // brukeren har kopiert noe nytt
+                pb.clearContents()
+                if !saved.isEmpty { pb.writeObjects(saved) }
+            }
+        }
+    }
+
+    /// Et passord som er lagt i passordlista skal ikke ligge igjen i historikken eller på utklippstavlen
+    func forgetPassword(_ pw: String) {
+        history.poll()   // ta med en kopiering som ikke er plukket opp ennå
+        history.remove(text: pw)
+        let pb = NSPasteboard.general
+        if pb.string(forType: .string)?.trimmingCharacters(in: .newlines) == pw.trimmingCharacters(in: .newlines) {
+            pb.clearContents()
+        }
+    }
+
+    func saveAsPassword(_ text: String) {
+        let previous = NSWorkspace.shared.frontmostApplication
+        if let r = EntryPrompt.run(title: "Lagre i passordlista",
+                                   info: "Gi elementet et alias. Det er bare aliaset som vises i ⇧⌘B-lista.",
+                                   askPassword: nil) {
+            let pw = text.trimmingCharacters(in: .newlines)
+            if !passwords.add(alias: r.alias, password: pw) {
+                alert("Kunne ikke lagre i Nøkkelring", "Passordet ble ikke lagret.")
+            }
+            passwordWindow?.reload()
+        }
+        previous?.activate()
+    }
+
+    // MARK: Skriving
+
+    @objc func typeFromMenu() { start(countdown: countdownSeconds) }
+
+    func alert(_ title: String, _ text: String) {
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = title
+        a.informativeText = text
+        a.runModal()
+    }
+
+    func ensureAccessibility() -> Bool {
+        if AXIsProcessTrusted() { return true }
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "ClipTyper trenger Tilgjengelighet-tilgang"
+        a.informativeText = "Gå til Systeminnstillinger → Personvern og sikkerhet → Tilgjengelighet og slå på ClipTyper."
+        a.addButton(withTitle: "Åpne innstillinger")
+        a.addButton(withTitle: "Avbryt")
+        if a.runModal() == .alertFirstButtonReturn,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+        return false
+    }
+
+    func start(countdown: Int) {
+        guard !busy, picker.activeKind == nil, ensureAccessibility() else { return }
+        guard let clip = NSPasteboard.general.string(forType: .string) else { NSSound.beep(); return }
+        typeText(clip, countdown: countdown, secret: false, clearClipboard: clearAfter)
+    }
+
+    /// secret: feilmeldinger skal ikke avsløre innholdet
+    func typeText(_ raw: String, countdown: Int, secret: Bool, clearClipboard: Bool) {
+        guard !busy else { return }
+        let text = raw.trimmingCharacters(in: .newlines)
+        guard !text.isEmpty else { NSSound.beep(); return }
+
+        let tgt = target
+        let map = tgt == .mac ? MacKeyMap.build() : WinKeyMap.build(tgt, swapISO: swapISO)
+
+        var opts = Typer.Options()
+        opts.unicodeOnly = tgt == .mac && unicodeOnly
+        opts.unicodeFallback = tgt == .mac
+        opts.altGrAsCtrlAlt = altGrAsCtrlAlt
+        opts.delay = useconds_t(delayMs * 1000)
+
+        if tgt != .mac {
+            let special: Set<Character> = [" ", "\t", "\n", "\r", "\r\n"]
+            let missing = Set(text.filter { !special.contains($0) && map[$0] == nil })
+            if !missing.isEmpty {
+                alert("Kan ikke skrive alle tegnene", secret
+                      ? "Teksten inneholder tegn som ikke finnes på valgt tastaturoppsett."
+                      : "Disse tegnene finnes ikke på valgt tastaturoppsett: \(String(missing))")
+                return
+            }
+        }
+
+        busy = true
+        typer.reset()
+        escMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            if e.keyCode == UInt16(kVK_Escape) { self?.typer.cancel() }
+        }
+
+        let typer = self.typer
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            if countdown > 0 {
+                for i in stride(from: countdown, through: 1, by: -1) {
+                    DispatchQueue.main.async { self.showTitle("\(i)") }
+                    for _ in 0..<10 where !typer.isCancelled { usleep(100_000) }
+                }
+            }
+            typer.waitForModifierRelease()
+            usleep(150_000)
+
+            var ok = false
+            if !typer.isCancelled {
+                DispatchQueue.main.async { self.showTitle("⌨︎…") }
+                ok = typer.type(text, map: map, opts)
+            }
+
+            DispatchQueue.main.async {
+                if ok && clearClipboard { NSPasteboard.general.clearContents() }
+                if !ok { NSSound.beep() }
+                if let m = self.escMonitor { NSEvent.removeMonitor(m); self.escMonitor = nil }
+                self.showIdle()
+                self.busy = false
+            }
+        }
+    }
+}
