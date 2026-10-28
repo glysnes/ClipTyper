@@ -2,7 +2,8 @@ import Cocoa
 import Carbon
 
 // MARK: - Bla-og-slipp
-// Mens ⇧⌘ holdes blar hvert trykk til neste element. Slipp = lim inn, slipp med ⌥ = skriv som tastetrykk.
+// Mens ⇧⌘ holdes blar hvert trykk til neste element. Slipp = lim inn. Er ⌥ trykket i løpet av økten
+// skrives det som tastetrykk – ⌥ huskes, så det spiller ingen rolle om den slippes før ⇧⌘.
 
 final class Picker {
     enum Kind { case history, passwords }
@@ -20,6 +21,7 @@ final class Picker {
     private var session: Session?
     private var order: [Int] = []   // gjenværende indekser i økten (⌫ fjerner herfra)
     private var index = 0
+    private var typeIt = false      // ⌥ er sett i løpet av økten
     private var timer: Timer?
     private var tempKeys: [UInt32] = []
     private let panel = OverlayPanel()
@@ -32,6 +34,7 @@ final class Picker {
         session = s
         order = Array(0..<s.count)
         index = 0
+        typeIt = CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate)
 
         // Midlertidige taster så lenge økten varer (⌥ kan holdes nede mens man blar videre)
         let shiftCmd = shiftKey | cmdKey
@@ -65,7 +68,7 @@ final class Picker {
 
     private func show() {
         guard let s = session else { return }
-        var hint = "Slipp: lim inn  ·  ⌥: skriv"
+        var hint = typeIt ? "Slipp: skriv som tastetrykk" : "Slipp: lim inn  ·  ⌥: skriv"
         if s.save != nil { hint += "  ·  P: lagre som passord" }
         if s.remove != nil { hint += "  ·  ⌫: fjern" }
         hint += "  ·  Esc: avbryt"
@@ -74,9 +77,13 @@ final class Picker {
 
     private func checkModifiers() {
         let flags = CGEventSource.flagsState(.combinedSessionState)
+        if flags.contains(.maskAlternate) && !typeIt {
+            typeIt = true
+            show()
+        }
         guard !(flags.contains(.maskShift) && flags.contains(.maskCommand)) else { return }
-        let typeIt = flags.contains(.maskAlternate)
-        if let (s, i) = end() { s.commit(i, typeIt) }
+        let type = typeIt
+        if let (s, i) = end() { s.commit(i, type) }
     }
 
     private func removePressed() {
