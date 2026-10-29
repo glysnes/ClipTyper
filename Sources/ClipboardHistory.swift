@@ -1,6 +1,7 @@
 import Cocoa
 
-// MARK: - Clipboard-historikk (kun i minnet – skrives aldri til disk)
+// MARK: - Clipboard-historikk (i minnet; lagres kryptert via HistoryVault hvis det er slått på –
+// maskerte elementer lagres aldri)
 
 struct ClipItem {
     let text: String
@@ -19,6 +20,39 @@ final class ClipboardHistory {
     private(set) var items: [ClipItem] = []
     private var lastChange = -1   // -1: ta med det som ligger der ved oppstart
     private var timer: Timer?
+    private var saveWork: DispatchWorkItem?
+
+    /// nil = lagres ikke. Settes ved oppstart og når valget i menyen endres.
+    var vault: HistoryVault? {
+        didSet {
+            if vault == nil { oldValue?.erase() } else { scheduleSave() }
+        }
+    }
+
+    /// Leser inn lagret historikk (før start(), så det som ligger på utklippstavlen havner øverst)
+    func restore() {
+        guard let vault = vault, items.isEmpty else { return }
+        items = vault.load().prefix(limit).map { ClipItem(text: $0, concealed: false) }
+    }
+
+    /// Skriver ventende endring med en gang (ved avslutning)
+    func flush() {
+        guard let w = saveWork, !w.isCancelled else { return }
+        w.cancel()
+        vault?.save(items.filter { !$0.concealed }.map { $0.text })
+    }
+
+    /// Samler opp endringer – skriver noen sekunder etter siste endring
+    private func scheduleSave() {
+        saveWork?.cancel()
+        guard let vault = vault else { return }
+        let w = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            vault.save(self.items.filter { !$0.concealed }.map { $0.text })
+        }
+        saveWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: w)
+    }
 
     func start() {
         let t = Timer(timeInterval: 0.3, repeats: true) { [weak self] _ in self?.poll() }
@@ -44,13 +78,19 @@ final class ClipboardHistory {
         items.removeAll { $0.text == item.text }
         items.insert(ClipItem(text: item.text, concealed: item.concealed || wasConcealed), at: 0)
         if items.count > limit { items.removeLast(items.count - limit) }
+        scheduleSave()
     }
 
-    func clear() { items.removeAll() }
+    func clear() {
+        items.removeAll()
+        saveWork?.cancel()
+        vault?.erase()
+    }
 
     /// Fjerner alle elementer med denne teksten (linjeskift i endene ignoreres)
     func remove(text: String) {
         let t = text.trimmingCharacters(in: .newlines)
         items.removeAll { $0.text.trimmingCharacters(in: .newlines) == t }
+        scheduleSave()
     }
 }

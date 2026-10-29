@@ -2,8 +2,8 @@ import Cocoa
 import Carbon
 
 // MARK: - Bla-og-slipp
-// Mens ⇧⌘ holdes blar hvert trykk til neste element. Slipp = lim inn. Er ⌥ trykket i løpet av økten
-// skrives det som tastetrykk – ⌥ huskes, så det spiller ingen rolle om den slippes før ⇧⌘.
+// Mens ⇧⌘ holdes blar hvert trykk til neste element. Slipp = lim inn (eller tastetrykk i RDP-klienter).
+// Er ⌥ trykket i løpet av økten byttes det om – ⌥ huskes, så det spiller ingen rolle om den slippes før ⇧⌘.
 
 final class Picker {
     enum Kind { case history, passwords }
@@ -12,6 +12,7 @@ final class Picker {
         let kind: Kind
         let title: String
         let count: Int
+        let typeByDefault: Bool                 // skriv som tastetrykk uten ⌥ (RDP-klient i forgrunnen)
         let label: (Int) -> String              // det som vises i overlayet
         let commit: (Int, Bool) -> Void         // (indeks, skriv som tastetrykk)
         let save: ((Int) -> Void)?              // P: lagre i passordlista
@@ -21,7 +22,8 @@ final class Picker {
     private var session: Session?
     private var order: [Int] = []   // gjenværende indekser i økten (⌫ fjerner herfra)
     private var index = 0
-    private var typeIt = false      // ⌥ er sett i løpet av økten
+    private var optionSeen = false  // ⌥ er sett i løpet av økten
+    private var typeIt: Bool { (session?.typeByDefault ?? false) != optionSeen }
     private var timer: Timer?
     private var tempKeys: [UInt32] = []
     private let panel = OverlayPanel()
@@ -34,7 +36,7 @@ final class Picker {
         session = s
         order = Array(0..<s.count)
         index = 0
-        typeIt = CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate)
+        optionSeen = CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate)
 
         // Midlertidige taster så lenge økten varer (⌥ kan holdes nede mens man blar videre)
         let shiftCmd = shiftKey | cmdKey
@@ -68,7 +70,13 @@ final class Picker {
 
     private func show() {
         guard let s = session else { return }
-        var hint = typeIt ? "Slipp: skriv som tastetrykk" : "Slipp: lim inn  ·  ⌥: skriv"
+        var hint: String
+        switch (s.typeByDefault, optionSeen) {
+        case (false, false): hint = "Slipp: lim inn  ·  ⌥: skriv"
+        case (false, true):  hint = "Slipp: skriv som tastetrykk"
+        case (true, false):  hint = "Slipp: skriv som tastetrykk  ·  ⌥: lim inn"
+        case (true, true):   hint = "Slipp: lim inn"
+        }
         if s.save != nil { hint += "  ·  P: lagre som passord" }
         if s.remove != nil { hint += "  ·  ⌫: fjern" }
         hint += "  ·  Esc: avbryt"
@@ -77,8 +85,8 @@ final class Picker {
 
     private func checkModifiers() {
         let flags = CGEventSource.flagsState(.combinedSessionState)
-        if flags.contains(.maskAlternate) && !typeIt {
-            typeIt = true
+        if flags.contains(.maskAlternate) && !optionSeen {
+            optionSeen = true
             show()
         }
         guard !(flags.contains(.maskShift) && flags.contains(.maskCommand)) else { return }

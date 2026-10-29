@@ -11,8 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let passwords = PasswordStore()
     let picker = Picker()
     var passwordWindow: PasswordWindowController?
+    let statusMenu = NSMenu()
     let historyMenu = NSMenu()
-    var loginItem: NSMenuItem?
     var escMonitor: Any?
     var busy = false
     let defaults = UserDefaults.standard
@@ -33,8 +33,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         get { defaults.bool(forKey: "unicodeOnly") }
         set { defaults.set(newValue, forKey: "unicodeOnly") }
     }
+    /// På ISO-tastatur bytter Windows App om §- og <-tasten, så standard er å bytte tilbake
     var swapISO: Bool {
-        get { defaults.bool(forKey: "swapISO") }
+        get { defaults.object(forKey: "swapISO") as? Bool ?? (KBGetLayoutType(Int16(LMGetKbdType())) == kKeyboardISO) }
         set { defaults.set(newValue, forKey: "swapISO") }
     }
     var altGrAsCtrlAlt: Bool {
@@ -42,10 +43,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         set { defaults.set(newValue, forKey: "altGrCtrlAlt") }
     }
     var launchAtLogin: Bool { SMAppService.mainApp.status == .enabled }
+    var persistHistory: Bool {
+        get { defaults.object(forKey: "persistHistory") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "persistHistory") }
+    }
     var clearAfter: Bool {
         get { defaults.bool(forKey: "clearAfter") }
         set { defaults.set(newValue, forKey: "clearAfter") }
     }
+
+    func applicationWillTerminate(_ notification: Notification) { history.flush() }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -53,6 +60,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buildMenu()
         buildMainMenu()
         registerHotKeys()
+        history.vault = persistHistory && HistoryVault.isAvailable ? HistoryVault() : nil
+        history.restore()
         history.start()
         if !defaults.bool(forKey: "loginItemInitialized") {   // slås på ved første oppstart
             defaults.set(true, forKey: "loginItemInitialized")
@@ -86,8 +95,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return it
     }
 
+    /// Fyller statusmenyen på nytt. Samme NSMenu gjenbrukes – en ny meny satt fra en menyhandling
+    /// ble ikke tatt i bruk, så avkrysningene viste gammel verdi.
     func buildMenu() {
-        let menu = NSMenu()
+        let menu = statusMenu
+        menu.removeAllItems()
         menu.autoenablesItems = false
 
         menu.addItem(item("Skriv utklippstavlen  (⌃⌥⌘V)", #selector(typeFromMenu)))
@@ -97,6 +109,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         removeItem.submenu = historyMenu
         menu.addItem(removeItem)
         menu.addItem(item("   Tøm historikken", #selector(clearHistory)))
+        menu.addItem(item("   Husk etter omstart (kryptert)", #selector(togglePersistHistory),
+                          on: persistHistory && HistoryVault.isAvailable, enabled: HistoryVault.isAvailable))
         menu.addItem(item("Passordliste  (⇧⌘B)", nil, enabled: false))
         menu.addItem(item("   Administrer…", #selector(showPasswords)))
         menu.addItem(.separator())
@@ -134,17 +148,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(item("Tøm utklippstavlen etterpå", #selector(toggleClear), on: clearAfter))
         menu.addItem(.separator())
-        let login = item("Start ved innlogging", #selector(toggleLaunchAtLogin), on: launchAtLogin)
-        loginItem = login
-        menu.addItem(login)
+        menu.addItem(item("Start ved innlogging", #selector(toggleLaunchAtLogin), on: launchAtLogin))
         menu.addItem(.separator())
         menu.addItem(item("Esc avbryter skriving", nil, enabled: false))
         menu.addItem(item("Hold ⌥ ved slipp av ⇧⌘V/⇧⌘B for å skrive som tastetrykk", nil, enabled: false))
+        menu.addItem(item("I Remote Desktop skrives det alltid – ⌥ limer inn", nil, enabled: false))
         let quit = NSMenuItem(title: "Avslutt", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
 
         menu.delegate = self
-        statusItem.menu = menu
+        if statusItem.menu !== menu { statusItem.menu = menu }
     }
 
     /// Usynlig hovedmeny – uten den virker ikke ⌘V/⌘C/⌘A i tekstfeltene
@@ -174,6 +187,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func toggleAltGr() { altGrAsCtrlAlt.toggle(); buildMenu() }
     @objc func toggleClear() { clearAfter.toggle(); buildMenu() }
     @objc func clearHistory() { history.clear() }
+    @objc func togglePersistHistory() {
+        persistHistory.toggle()
+        history.vault = persistHistory ? HistoryVault() : nil   // av: lagret historikk slettes
+    }
 
     @objc func toggleLaunchAtLogin() {
         do {
@@ -186,8 +203,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Undermenyen bygges hver gang den åpnes, så den alltid viser gjeldende historikk
     func menuNeedsUpdate(_ menu: NSMenu) {
-        // Statusen oppdateres asynkront etter register() – og kan endres i Systeminnstillinger
-        loginItem?.state = launchAtLogin ? .on : .off
+        // Bygges på nytt ved hver åpning – innloggingsstatus oppdateres asynkront og kan endres i Systeminnstillinger
+        if menu === statusMenu { buildMenu(); return }
         guard menu === historyMenu else { return }
         menu.removeAllItems()
         history.poll()
@@ -232,7 +249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         history.poll()   // få med en kopiering fra de siste 0,3 s
         let items = history.items
         picker.begin(Picker.Session(
-            kind: .history, title: "Historikk", count: items.count,
+            kind: .history, title: "Historikk", count: items.count, typeByDefault: frontmostIsRDP(),
             label: { items[$0].concealed ? "••••••" : items[$0].text },
             commit: { [weak self] i, typeIt in self?.deliver(items[i].text, secret: items[i].concealed, typeIt: typeIt) },
             save: { [weak self] i in self?.saveAsPassword(items[i].text) },
@@ -247,7 +264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !busy else { return }
         let entries = passwords.entries
         picker.begin(Picker.Session(
-            kind: .passwords, title: "Passord", count: entries.count,
+            kind: .passwords, title: "Passord", count: entries.count, typeByDefault: frontmostIsRDP(),
             label: { entries[$0].alias },
             commit: { [weak self] i, typeIt in
                 guard let self = self else { return }
@@ -255,6 +272,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.deliver(pw, secret: true, typeIt: typeIt)
             },
             save: nil, remove: nil))
+    }
+
+    /// RDP-klienter synkroniserer ikke utklippstavlen før de får fokus, og overlayet tar aldri fokus –
+    /// syntetisk ⌘V ville limt inn det gamle innholdet på den eksterne maskinen
+    static let rdpClients: Set<String> = ["com.microsoft.rdc.macos", "com.microsoft.rdc.mac"]
+
+    func frontmostIsRDP() -> Bool {
+        guard let id = NSWorkspace.shared.frontmostApplication?.bundleIdentifier else { return false }
+        return Self.rdpClients.contains(id)
     }
 
     func deliver(_ text: String, secret: Bool, typeIt: Bool) {
