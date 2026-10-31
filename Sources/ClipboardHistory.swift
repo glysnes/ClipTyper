@@ -81,6 +81,11 @@ final class ClipboardHistory {
         scheduleSave()
     }
 
+    /// Et element som er brukt fra historikken blir det ferskeste og flyttes til toppen
+    func promote(_ item: ClipItem) {
+        add(item)
+    }
+
     func clear() {
         items.removeAll()
         saveWork?.cancel()

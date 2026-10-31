@@ -251,7 +251,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         picker.begin(Picker.Session(
             kind: .history, title: "Historikk", count: items.count, typeByDefault: frontmostIsRDP(),
             label: { items[$0].concealed ? "••••••" : items[$0].text },
-            commit: { [weak self] i, typeIt in self?.deliver(items[i].text, secret: items[i].concealed, typeIt: typeIt) },
+            commit: { [weak self] i, typeIt in
+                guard let self = self else { return }
+                self.history.promote(items[i])
+                self.deliver(items[i].text, secret: items[i].concealed, typeIt: typeIt)
+            },
             save: { [weak self] i in self?.saveAsPassword(items[i].text) },
             remove: { [weak self] i in self?.history.remove(text: items[i].text) }))
     }
