@@ -385,10 +385,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         typeText(clip, countdown: countdown, secret: false, clearClipboard: clearAfter)
     }
 
+    /// Bytter usynlige/typografiske varianter (hardt mellomrom, null-bredde-tegn,
+    /// linjeskilletegn) med vanlige tegn, så de kan skrives på Windows-oppsett.
+    static func normalize(_ s: String) -> String {
+        var out = String.UnicodeScalarView()
+        for u in s.unicodeScalars {
+            switch u.value {
+            case 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0x00AD:
+                continue                                   // null-bredde / myk bindestrek
+            case 0x00A0, 0x2000...0x200A, 0x202F, 0x205F, 0x3000:
+                out.append(" ")                            // ulike mellomrom
+            case 0x2028, 0x2029, 0x0085, 0x000B, 0x000C:
+                out.append("\n")                           // linje-/avsnittsskille
+            default:
+                out.append(u)
+            }
+        }
+        return String(out)
+    }
+
+    /// Viser usynlige tegn som U+XXXX i feilmeldinger
+    static func describe(_ chars: Set<Character>) -> String {
+        chars.map { ch -> String in
+            let visible = ch.unicodeScalars.allSatisfy {
+                !$0.properties.isWhitespace && $0.properties.generalCategory != .control
+                    && $0.properties.generalCategory != .format
+            }
+            return visible ? String(ch)
+                : ch.unicodeScalars.map { String(format: "U+%04X", $0.value) }.joined()
+        }.sorted().joined(separator: " ")
+    }
+
     /// secret: feilmeldinger skal ikke avsløre innholdet
     func typeText(_ raw: String, countdown: Int, secret: Bool, clearClipboard: Bool) {
         guard !busy else { return }
-        let text = raw.trimmingCharacters(in: .newlines)
+        let text = Self.normalize(raw).trimmingCharacters(in: .newlines)
         guard !text.isEmpty else { NSSound.beep(); return }
 
         let tgt = target
@@ -406,7 +437,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !missing.isEmpty {
                 alert("Kan ikke skrive alle tegnene", secret
                       ? "Teksten inneholder tegn som ikke finnes på valgt tastaturoppsett."
-                      : "Disse tegnene finnes ikke på valgt tastaturoppsett: \(String(missing))")
+                      : "Disse tegnene finnes ikke på valgt tastaturoppsett: \(Self.describe(missing))")
                 return
             }
         }
