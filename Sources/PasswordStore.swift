@@ -8,6 +8,21 @@ import Security
 struct PasswordEntry: Codable {
     let id: String
     var alias: String
+    var pressEnter = false   // trykk Enter etter at passordet er limt inn/skrevet
+
+    init(id: String, alias: String, pressEnter: Bool) {
+        self.id = id
+        self.alias = alias
+        self.pressEnter = pressEnter
+    }
+
+    // Eldre lagrede oppføringer mangler pressEnter
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        alias = try c.decode(String.self, forKey: .alias)
+        pressEnter = try c.decodeIfPresent(Bool.self, forKey: .pressEnter) ?? false
+    }
 }
 
 final class PasswordStore {
@@ -32,8 +47,8 @@ final class PasswordStore {
         if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: defaultsKey) }
     }
 
-    func add(alias: String, password: String) -> Bool {
-        let entry = PasswordEntry(id: UUID().uuidString, alias: alias)
+    func add(alias: String, password: String, pressEnter: Bool) -> Bool {
+        let entry = PasswordEntry(id: UUID().uuidString, alias: alias, pressEnter: pressEnter)
         guard var secrets = loadSecrets() else { return false }
         secrets[entry.id] = password
         guard storeSecrets(secrets) else { return false }
@@ -44,13 +59,14 @@ final class PasswordStore {
     }
 
     /// password == nil beholder det lagrede passordet
-    func update(at index: Int, alias: String, password: String?) -> Bool {
+    func update(at index: Int, alias: String, password: String?, pressEnter: Bool) -> Bool {
         if let password = password {
             guard var secrets = loadSecrets() else { return false }
             secrets[entries[index].id] = password
             guard storeSecrets(secrets) else { return false }
         }
         entries[index].alias = alias
+        entries[index].pressEnter = pressEnter
         save()
         if let password = password { onPasswordSaved?(password) }
         return true
@@ -63,6 +79,12 @@ final class PasswordStore {
             _ = storeSecrets(secrets)
         }
         entries.remove(at: index)
+        save()
+    }
+
+    func setPressEnter(at index: Int, _ on: Bool) {
+        guard entries.indices.contains(index) else { return }
+        entries[index].pressEnter = on
         save()
     }
 

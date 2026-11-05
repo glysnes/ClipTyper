@@ -153,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Esc avbryter skriving", nil, enabled: false))
         menu.addItem(item("Hold ⌥ ved slipp av ⇧⌘V/⇧⌘B for å skrive som tastetrykk", nil, enabled: false))
         menu.addItem(item("I Remote Desktop skrives det alltid – ⌥ limer inn", nil, enabled: false))
+        menu.addItem(item("↩ under ⇧⌘B slår Enter etterpå av/på", nil, enabled: false))
         let quit = NSMenuItem(title: "Avslutt", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
 
@@ -251,7 +252,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         picker.begin(Picker.Session(
             kind: .history, title: "Historikk", count: items.count, typeByDefault: frontmostIsRDP(),
             label: { items[$0].concealed ? "••••••" : items[$0].text },
-            commit: { [weak self] i, typeIt in
+            enter: nil,
+            commit: { [weak self] i, typeIt, _ in
                 guard let self = self else { return }
                 self.history.promote(items[i])
                 self.deliver(items[i].text, secret: items[i].concealed, typeIt: typeIt)
@@ -270,10 +272,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         picker.begin(Picker.Session(
             kind: .passwords, title: "Passord", count: entries.count, typeByDefault: frontmostIsRDP(),
             label: { entries[$0].alias },
-            commit: { [weak self] i, typeIt in
+            enter: { entries[$0].pressEnter },
+            commit: { [weak self] i, typeIt, enter in
                 guard let self = self else { return }
                 guard let pw = self.passwords.password(for: entries[i].id) else { NSSound.beep(); return }
-                self.deliver(pw, secret: true, typeIt: typeIt)
+                self.deliver(pw, secret: true, typeIt: typeIt, pressEnter: enter)
             },
             save: nil, remove: nil))
     }
@@ -287,17 +290,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return Self.rdpClients.contains(id)
     }
 
-    func deliver(_ text: String, secret: Bool, typeIt: Bool) {
+    func deliver(_ text: String, secret: Bool, typeIt: Bool, pressEnter: Bool = false) {
         guard ensureAccessibility() else { return }
         if typeIt {
-            typeText(text, countdown: 0, secret: secret, clearClipboard: false)
+            typeText(text, countdown: 0, secret: secret, clearClipboard: false, pressEnter: pressEnter)
         } else {
-            paste(text, secret: secret)
+            paste(text, secret: secret, pressEnter: pressEnter)
         }
     }
 
     /// Legger teksten på utklippstavlen og sender ⌘V. Hemmeligheter merkes og fjernes igjen etterpå.
-    func paste(_ text: String, secret: Bool) {
+    /// pressEnter: Enter sendes litt etter ⌘V, så mottakeren rekker å lime inn først.
+    func paste(_ text: String, secret: Bool, pressEnter: Bool = false) {
         let pb = NSPasteboard.general
         let saved: [NSPasteboardItem]? = secret ? pb.pasteboardItems?.map { old in
             let copy = NSPasteboardItem()
@@ -319,6 +323,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.global(qos: .userInitiated).async {
             typer.waitForModifierRelease(timeout: 0.5)
             typer.paste()
+            if pressEnter {
+                usleep(150_000)
+                typer.pressReturn()
+            }
             guard let saved = saved else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 guard pb.changeCount == ourChange else { return }   // brukeren har kopiert noe nytt
@@ -344,7 +352,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                    info: "Gi elementet et alias. Det er bare aliaset som vises i ⇧⌘B-lista.",
                                    askPassword: nil) {
             let pw = text.trimmingCharacters(in: .newlines)
-            if !passwords.add(alias: r.alias, password: pw) {
+            if !passwords.add(alias: r.alias, password: pw, pressEnter: r.pressEnter) {
                 alert("Kunne ikke lagre i Nøkkelring", "Passordet ble ikke lagret.")
             }
             passwordWindow?.reload()
@@ -416,8 +424,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }.sorted().joined(separator: " ")
     }
 
-    /// secret: feilmeldinger skal ikke avsløre innholdet
-    func typeText(_ raw: String, countdown: Int, secret: Bool, clearClipboard: Bool) {
+    /// secret: feilmeldinger skal ikke avsløre innholdet.
+    /// pressEnter: Enter til slutt – bare hvis hele teksten ble skrevet (ikke avbrutt med Esc).
+    func typeText(_ raw: String, countdown: Int, secret: Bool, clearClipboard: Bool, pressEnter: Bool = false) {
         guard !busy else { return }
         let text = Self.normalize(raw).trimmingCharacters(in: .newlines)
         guard !text.isEmpty else { NSSound.beep(); return }
@@ -464,6 +473,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if !typer.isCancelled {
                 DispatchQueue.main.async { self.showTitle("⌨︎…") }
                 ok = typer.type(text, map: map, opts)
+                if ok && pressEnter {
+                    usleep(100_000)
+                    ok = typer.type("\n", map: map, opts)
+                }
             }
 
             DispatchQueue.main.async {

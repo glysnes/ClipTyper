@@ -4,7 +4,8 @@ import Cocoa
 
 enum EntryPrompt {
     /// askPassword: nil = ikke spør om passord, false = valgfritt (tomt beholder), true = påkrevd
-    static func run(title: String, info: String, alias: String = "", askPassword: Bool?) -> (alias: String, password: String?)? {
+    static func run(title: String, info: String, alias: String = "", askPassword: Bool?,
+                    pressEnter: Bool = false) -> (alias: String, password: String?, pressEnter: Bool)? {
         let aliasField = NSTextField(string: alias)
         aliasField.placeholderString = "Alias"
         let pwField = NSSecureTextField(string: "")
@@ -12,6 +13,9 @@ enum EntryPrompt {
 
         var rows: [[NSView]] = [[NSTextField(labelWithString: "Alias:"), aliasField]]
         if askPassword != nil { rows.append([NSTextField(labelWithString: "Passord:"), pwField]) }
+        let enterBox = NSButton(checkboxWithTitle: "Trykk Enter etterpå", target: nil, action: nil)
+        enterBox.state = pressEnter ? .on : .off
+        rows.append([NSGridCell.emptyContentView, enterBox])
         let grid = NSGridView(views: rows)
         grid.rowSpacing = 8
         grid.column(at: 0).xPlacement = .trailing
@@ -35,7 +39,7 @@ enum EntryPrompt {
                 NSSound.beep()
                 continue
             }
-            return (newAlias, askPassword == nil || pw.isEmpty ? nil : pw)
+            return (newAlias, askPassword == nil || pw.isEmpty ? nil : pw, enterBox.state == .on)
         }
     }
 }
@@ -73,7 +77,15 @@ final class PasswordWindowController: NSWindowController, NSTableViewDataSource,
     private func buildUI() {
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("alias"))
         col.title = "Alias"
+        col.resizingMask = .autoresizingMask
         table.addTableColumn(col)
+        let enterCol = NSTableColumn(identifier: Self.enterColumn)
+        enterCol.title = "↩ Enter"
+        enterCol.headerToolTip = "Trykk Enter etter at passordet er limt inn/skrevet. ↩ under ⇧⌘B overstyrer."
+        enterCol.width = 60
+        enterCol.resizingMask = []
+        table.addTableColumn(enterCol)
+        table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
         table.dataSource = self
         table.delegate = self
         table.doubleAction = #selector(editEntry)
@@ -96,6 +108,7 @@ final class PasswordWindowController: NSWindowController, NSTableViewDataSource,
         buttons.setHuggingPriority(.defaultLow, for: .horizontal)
 
         let info = NSTextField(labelWithString: "Passordene ligger i Nøkkelring og vises aldri her. Bruk ⇧⌘B for å velge.")
+        info.toolTip = "Hold ⇧⌘ og trykk ↩ for å slå Enter av/på for én innliming."
         info.font = .systemFont(ofSize: 11)
         info.textColor = .secondaryLabelColor
 
@@ -153,15 +166,16 @@ final class PasswordWindowController: NSWindowController, NSTableViewDataSource,
     @objc private func addEntry() {
         guard let r = EntryPrompt.run(title: "Nytt passord", info: "Aliaset vises i ⇧⌘B-lista. Passordet lagres i Nøkkelring.",
                                       askPassword: true), let pw = r.password else { return }
-        if store.add(alias: r.alias, password: pw) { reload(select: store.entries.count - 1) } else { keychainError() }
+        if store.add(alias: r.alias, password: pw, pressEnter: r.pressEnter) { reload(select: store.entries.count - 1) } else { keychainError() }
     }
 
     @objc private func editEntry() {
         let row = table.selectedRow
         guard store.entries.indices.contains(row) else { return }
         guard let r = EntryPrompt.run(title: "Endre oppføring", info: "La passordfeltet stå tomt for å beholde passordet.",
-                                      alias: store.entries[row].alias, askPassword: false) else { return }
-        if store.update(at: row, alias: r.alias, password: r.password) { reload(select: row) } else { keychainError() }
+                                      alias: store.entries[row].alias, askPassword: false,
+                                      pressEnter: store.entries[row].pressEnter) else { return }
+        if store.update(at: row, alias: r.alias, password: r.password, pressEnter: r.pressEnter) { reload(select: row) } else { keychainError() }
     }
 
     @objc private func removeEntry() {
@@ -196,11 +210,29 @@ final class PasswordWindowController: NSWindowController, NSTableViewDataSource,
         reload()
     }
 
+    @objc private func toggleEnter(_ sender: NSButton) {
+        let row = table.row(for: sender)
+        guard row >= 0 else { return }
+        store.setPressEnter(at: row, sender.state == .on)
+    }
+
     // MARK: Tabell
+
+    private static let enterColumn = NSUserInterfaceItemIdentifier("enter")
 
     func numberOfRows(in tableView: NSTableView) -> Int { store.entries.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        if tableColumn?.identifier == Self.enterColumn {
+            let id = NSUserInterfaceItemIdentifier("enterCell")
+            let box = tableView.makeView(withIdentifier: id, owner: nil) as? NSButton ?? {
+                let b = NSButton(checkboxWithTitle: "", target: self, action: #selector(toggleEnter(_:)))
+                b.identifier = id
+                return b
+            }()
+            box.state = store.entries[row].pressEnter ? .on : .off
+            return box
+        }
         let id = NSUserInterfaceItemIdentifier("aliasCell")
         let field = tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField ?? {
             let f = NSTextField(labelWithString: "")

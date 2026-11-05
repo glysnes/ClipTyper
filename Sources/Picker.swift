@@ -4,6 +4,7 @@ import Carbon
 // MARK: - Bla-og-slipp
 // Mens ⇧⌘ holdes blar hvert trykk til neste element. Slipp = lim inn (eller tastetrykk i RDP-klienter).
 // Er ⌥ trykket i løpet av økten byttes det om – ⌥ huskes, så det spiller ingen rolle om den slippes før ⇧⌘.
+// I passordlista slår ↩ Enter-etterpå av/på for resten av økten, uansett hva som er valgt per passord.
 
 final class Picker {
     enum Kind { case history, passwords }
@@ -14,7 +15,8 @@ final class Picker {
         let count: Int
         let typeByDefault: Bool                 // skriv som tastetrykk uten ⌥ (RDP-klient i forgrunnen)
         let label: (Int) -> String              // det som vises i overlayet
-        let commit: (Int, Bool) -> Void         // (indeks, skriv som tastetrykk)
+        let enter: ((Int) -> Bool)?             // Enter etterpå som standard for elementet (nil = ikke aktuelt)
+        let commit: (Int, Bool, Bool) -> Void   // (indeks, skriv som tastetrykk, trykk Enter etterpå)
         let save: ((Int) -> Void)?              // P: lagre i passordlista
         let remove: ((Int) -> Void)?            // ⌫: fjern fra lista
     }
@@ -24,6 +26,8 @@ final class Picker {
     private var index = 0
     private var optionSeen = false  // ⌥ er sett i løpet av økten
     private var typeIt: Bool { (session?.typeByDefault ?? false) != optionSeen }
+    private var enterOverride: Bool?  // satt med ↩ – gjelder resten av økten
+    private func enterFor(_ i: Int) -> Bool { enterOverride ?? session?.enter?(i) ?? false }
     private var timer: Timer?
     private var tempKeys: [UInt32] = []
     private let panel = OverlayPanel()
@@ -36,6 +40,7 @@ final class Picker {
         session = s
         order = Array(0..<s.count)
         index = 0
+        enterOverride = nil
         optionSeen = CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate)
 
         // Midlertidige taster så lenge økten varer (⌥ kan holdes nede mens man blar videre)
@@ -48,6 +53,12 @@ final class Picker {
         ].compactMap { $0 }
         if s.remove != nil {
             tempKeys += [hk.register(kVK_Delete, shiftCmd) { [weak self] in self?.removePressed() }].compactMap { $0 }
+        }
+        if s.enter != nil {
+            tempKeys += [
+                hk.register(kVK_Return, shiftCmd) { [weak self] in self?.enterPressed() },
+                hk.register(kVK_Return, shiftCmd | optionKey) { [weak self] in self?.enterPressed() },
+            ].compactMap { $0 }
         }
         if s.save != nil {
             tempKeys += [
@@ -70,17 +81,22 @@ final class Picker {
 
     private func show() {
         guard let s = session else { return }
-        var hint: String
-        switch (s.typeByDefault, optionSeen) {
-        case (false, false): hint = "Slipp: lim inn  ·  ⌥: skriv"
-        case (false, true):  hint = "Slipp: skriv som tastetrykk"
-        case (true, false):  hint = "Slipp: skriv som tastetrykk  ·  ⌥: lim inn"
-        case (true, true):   hint = "Slipp: lim inn"
+        let pasteNow = s.typeByDefault == optionSeen
+        var action = pasteNow ? "lim inn" : "skriv som tastetrykk"
+        var parts: [String] = []
+        if s.enter != nil, enterFor(order[index]) {
+            action += " + Enter"
         }
-        if s.save != nil { hint += "  ·  P: lagre som passord" }
-        if s.remove != nil { hint += "  ·  ⌫: fjern" }
-        hint += "  ·  Esc: avbryt"
-        panel.show(header: "\(s.title)  \(index + 1)/\(order.count)", body: s.label(order[index]), hint: hint)
+        parts.append("Slipp: " + action)
+        if !optionSeen { parts.append(pasteNow ? "⌥: skriv" : "⌥: lim inn") }
+        if s.enter != nil { parts.append(enterFor(order[index]) ? "↩: uten Enter" : "↩: med Enter") }
+        if s.save != nil { parts.append("P: lagre som passord") }
+        if s.remove != nil { parts.append("⌫: fjern") }
+        parts.append("Esc: avbryt")
+        panel.show(header: "\(s.title)  \(index + 1)/\(order.count)",
+                   badge: s.enter != nil && enterFor(order[index]) ? "↩ Enter" : nil,
+                   body: s.label(order[index]), highlight: s.kind == .passwords,
+                   hint: parts.joined(separator: "  ·  "))
     }
 
     private func checkModifiers() {
@@ -91,7 +107,8 @@ final class Picker {
         }
         guard !(flags.contains(.maskShift) && flags.contains(.maskCommand)) else { return }
         let type = typeIt
-        if let (s, i) = end() { s.commit(i, type) }
+        let enter = enterFor(order[index])
+        if let (s, i) = end() { s.commit(i, type, enter) }
     }
 
     private func removePressed() {
@@ -99,6 +116,12 @@ final class Picker {
         s.remove?(order.remove(at: index))
         if order.isEmpty { _ = end(); return }
         index = min(index, order.count - 1)
+        show()
+    }
+
+    private func enterPressed() {
+        guard session != nil else { return }
+        enterOverride = !enterFor(order[index])
         show()
     }
 
@@ -124,7 +147,7 @@ final class OverlayPanel: NSPanel {
     private let width: CGFloat = 460
     private let headerLabel = NSTextField(labelWithString: "")
     private let bodyLabel = NSTextField(wrappingLabelWithString: "")
-    private let hintLabel = NSTextField(labelWithString: "")
+    private let hintLabel = NSTextField(wrappingLabelWithString: "")
     private let effect = NSVisualEffectView()
 
     init() {
@@ -155,8 +178,9 @@ final class OverlayPanel: NSPanel {
         bodyLabel.lineBreakMode = .byTruncatingTail
         bodyLabel.cell?.truncatesLastVisibleLine = true
         bodyLabel.preferredMaxLayoutWidth = width - 32
-        hintLabel.font = .systemFont(ofSize: 10)
-        hintLabel.textColor = .tertiaryLabelColor
+        hintLabel.font = .systemFont(ofSize: 11)
+        hintLabel.textColor = .secondaryLabelColor
+        hintLabel.preferredMaxLayoutWidth = width - 32
 
         let stack = NSStackView(views: [headerLabel, bodyLabel, hintLabel])
         stack.orientation = .vertical
@@ -177,8 +201,17 @@ final class OverlayPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    func show(header: String, body: String, hint: String) {
-        headerLabel.stringValue = header
+    /// badge: vises i aksentfarge etter overskriften (f.eks. «↩ Enter»)
+    /// highlight: kort tekst (passordalias) vises stort og i farge
+    func show(header: String, badge: String? = nil, body: String, highlight: Bool = false, hint: String) {
+        let h = NSMutableAttributedString(string: header, attributes: [.foregroundColor: NSColor.secondaryLabelColor])
+        if let badge = badge {
+            h.append(NSAttributedString(string: "   " + badge, attributes: [.foregroundColor: NSColor.controlAccentColor]))
+        }
+        h.addAttribute(.font, value: headerLabel.font!, range: NSRange(location: 0, length: h.length))
+        headerLabel.attributedStringValue = h
+        bodyLabel.font = highlight ? .systemFont(ofSize: 18, weight: .semibold) : .systemFont(ofSize: 14)
+        bodyLabel.textColor = highlight ? .systemYellow : .labelColor
         bodyLabel.stringValue = body.count > 600 ? String(body.prefix(600)) + "…" : body
         hintLabel.stringValue = hint
         effect.layoutSubtreeIfNeeded()

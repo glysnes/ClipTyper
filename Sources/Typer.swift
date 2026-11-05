@@ -59,6 +59,9 @@ final class Typer {
         modifier(CGKeyCode(kVK_Command), flags: [])
     }
 
+    /// Syntetisk Enter (etter innliming)
+    func pressReturn() { press(Stroke(keyCode: CGKeyCode(kVK_Return)), Options()) }
+
     private static let nonCoalesced = CGEventFlags(rawValue: 0x100)
 
     private func key(_ code: CGKeyCode, down: Bool, flags: CGEventFlags) {
