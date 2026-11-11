@@ -253,10 +253,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             kind: .history, title: "Historikk", count: items.count, typeByDefault: frontmostIsRDP(),
             label: { items[$0].concealed ? "••••••" : items[$0].text },
             enter: nil,
-            commit: { [weak self] i, typeIt, _ in
+            code: true,
+            commit: { [weak self] i, c in
                 guard let self = self else { return }
                 self.history.promote(items[i])
-                self.deliver(items[i].text, secret: items[i].concealed, typeIt: typeIt)
+                self.deliver(items[i].text, secret: items[i].concealed, typeIt: c.typeIt, codeMode: c.code)
             },
             save: { [weak self] i in self?.saveAsPassword(items[i].text) },
             remove: { [weak self] i in self?.history.remove(text: items[i].text) }))
@@ -273,10 +274,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             kind: .passwords, title: "Passord", count: entries.count, typeByDefault: frontmostIsRDP(),
             label: { entries[$0].alias },
             enter: { entries[$0].pressEnter },
-            commit: { [weak self] i, typeIt, enter in
+            code: false,
+            commit: { [weak self] i, c in
                 guard let self = self else { return }
                 guard let pw = self.passwords.password(for: entries[i].id) else { NSSound.beep(); return }
-                self.deliver(pw, secret: true, typeIt: typeIt, pressEnter: enter)
+                self.deliver(pw, secret: true, typeIt: c.typeIt, pressEnter: c.enter)
             },
             save: nil, remove: nil))
     }
@@ -290,10 +292,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return Self.rdpClients.contains(id)
     }
 
-    func deliver(_ text: String, secret: Bool, typeIt: Bool, pressEnter: Bool = false) {
+    func deliver(_ text: String, secret: Bool, typeIt: Bool, pressEnter: Bool = false, codeMode: Bool = false) {
         guard ensureAccessibility() else { return }
         if typeIt {
-            typeText(text, countdown: 0, secret: secret, clearClipboard: false, pressEnter: pressEnter)
+            typeText(text, countdown: 0, secret: secret, clearClipboard: false, pressEnter: pressEnter, codeMode: codeMode)
         } else {
             paste(text, secret: secret, pressEnter: pressEnter)
         }
@@ -426,7 +428,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// secret: feilmeldinger skal ikke avsløre innholdet.
     /// pressEnter: Enter til slutt – bare hvis hele teksten ble skrevet (ikke avbrutt med Esc).
-    func typeText(_ raw: String, countdown: Int, secret: Bool, clearClipboard: Bool, pressEnter: Bool = false) {
+    /// codeMode: nøytraliser auto-innrykk og autofullføring ved linjeskift (se `Typer.codeNewline`).
+    func typeText(_ raw: String, countdown: Int, secret: Bool, clearClipboard: Bool, pressEnter: Bool = false,
+                  codeMode: Bool = false) {
         guard !busy else { return }
         let text = Self.normalize(raw).trimmingCharacters(in: .newlines)
         guard !text.isEmpty else { NSSound.beep(); return }
@@ -439,6 +443,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         opts.unicodeFallback = tgt == .mac
         opts.altGrAsCtrlAlt = altGrAsCtrlAlt
         opts.delay = useconds_t(delayMs * 1000)
+        opts.codeMode = codeMode
+        opts.macTarget = tgt == .mac
 
         if tgt != .mac {
             let special: Set<Character> = [" ", "\t", "\n", "\r", "\r\n"]
@@ -454,7 +460,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         busy = true
         typer.reset()
         escMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
-            if e.keyCode == UInt16(kVK_Escape) { self?.typer.cancel() }
+            // Kodemodus sender selv Esc – de er merket og skal ikke avbryte
+            guard e.keyCode == UInt16(kVK_Escape),
+                  e.cgEvent?.getIntegerValueField(.eventSourceUserData) != Typer.marker else { return }
+            self?.typer.cancel()
         }
 
         let typer = self.typer

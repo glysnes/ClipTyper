@@ -9,6 +9,7 @@ struct Stroke {
     var option = false   // venstre Option (brukes for Mac-oppsett)
     var altGr = false    // AltGr på Windows (høyre Option, eller Ctrl+Alt)
     var dead = false     // død tast – må følges av mellomrom
+    var command = false  // ⌘ (bare for navigering på Mac, f.eks. ⇧⌘←)
 }
 
 enum Target: String {

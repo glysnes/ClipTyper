@@ -5,9 +5,17 @@ import Carbon
 // Mens ⇧⌘ holdes blar hvert trykk til neste element. Slipp = lim inn (eller tastetrykk i RDP-klienter).
 // Er ⌥ trykket i løpet av økten byttes det om – ⌥ huskes, så det spiller ingen rolle om den slippes før ⇧⌘.
 // I passordlista slår ↩ Enter-etterpå av/på for resten av økten, uansett hva som er valgt per passord.
+// I historikken slår K kodemodus av/på (gjelder bare når det skrives som tastetrykk): auto-innrykk og
+// autofullføring i kode-editorer nøytraliseres ved hvert linjeskift.
 
 final class Picker {
     enum Kind { case history, passwords }
+
+    struct Choice {
+        let typeIt: Bool   // skriv som tastetrykk
+        let enter: Bool    // trykk Enter etterpå
+        let code: Bool     // kodemodus
+    }
 
     struct Session {
         let kind: Kind
@@ -16,7 +24,8 @@ final class Picker {
         let typeByDefault: Bool                 // skriv som tastetrykk uten ⌥ (RDP-klient i forgrunnen)
         let label: (Int) -> String              // det som vises i overlayet
         let enter: ((Int) -> Bool)?             // Enter etterpå som standard for elementet (nil = ikke aktuelt)
-        let commit: (Int, Bool, Bool) -> Void   // (indeks, skriv som tastetrykk, trykk Enter etterpå)
+        let code: Bool                          // K: kodemodus er aktuelt
+        let commit: (Int, Choice) -> Void
         let save: ((Int) -> Void)?              // P: lagre i passordlista
         let remove: ((Int) -> Void)?            // ⌫: fjern fra lista
     }
@@ -27,6 +36,7 @@ final class Picker {
     private var optionSeen = false  // ⌥ er sett i løpet av økten
     private var typeIt: Bool { (session?.typeByDefault ?? false) != optionSeen }
     private var enterOverride: Bool?  // satt med ↩ – gjelder resten av økten
+    private var codeMode = false      // satt med K
     private func enterFor(_ i: Int) -> Bool { enterOverride ?? session?.enter?(i) ?? false }
     private var timer: Timer?
     private var tempKeys: [UInt32] = []
@@ -41,6 +51,7 @@ final class Picker {
         order = Array(0..<s.count)
         index = 0
         enterOverride = nil
+        codeMode = false
         optionSeen = CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate)
 
         // Midlertidige taster så lenge økten varer (⌥ kan holdes nede mens man blar videre)
@@ -58,6 +69,12 @@ final class Picker {
             tempKeys += [
                 hk.register(kVK_Return, shiftCmd) { [weak self] in self?.enterPressed() },
                 hk.register(kVK_Return, shiftCmd | optionKey) { [weak self] in self?.enterPressed() },
+            ].compactMap { $0 }
+        }
+        if s.code {
+            tempKeys += [
+                hk.register(kVK_ANSI_K, shiftCmd) { [weak self] in self?.codePressed() },
+                hk.register(kVK_ANSI_K, shiftCmd | optionKey) { [weak self] in self?.codePressed() },
             ].compactMap { $0 }
         }
         if s.save != nil {
@@ -87,14 +104,17 @@ final class Picker {
         if s.enter != nil, enterFor(order[index]) {
             action += " + Enter"
         }
+        let codeActive = s.code && codeMode && !pasteNow
+        if codeActive { action += " (kodemodus)" }
         parts.append("Slipp: " + action)
         if !optionSeen { parts.append(pasteNow ? "⌥: skriv" : "⌥: lim inn") }
         if s.enter != nil { parts.append(enterFor(order[index]) ? "↩: uten Enter" : "↩: med Enter") }
+        if s.code && !pasteNow { parts.append(codeMode ? "K: uten kodemodus" : "K: kodemodus") }
         if s.save != nil { parts.append("P: lagre som passord") }
         if s.remove != nil { parts.append("⌫: fjern") }
         parts.append("Esc: avbryt")
         panel.show(header: "\(s.title)  \(index + 1)/\(order.count)",
-                   badge: s.enter != nil && enterFor(order[index]) ? "↩ Enter" : nil,
+                   badge: s.enter != nil && enterFor(order[index]) ? "↩ Enter" : codeActive ? "{ } Kode" : nil,
                    body: s.label(order[index]), highlight: s.kind == .passwords,
                    hint: parts.joined(separator: "  ·  "))
     }
@@ -106,9 +126,8 @@ final class Picker {
             show()
         }
         guard !(flags.contains(.maskShift) && flags.contains(.maskCommand)) else { return }
-        let type = typeIt
-        let enter = enterFor(order[index])
-        if let (s, i) = end() { s.commit(i, type, enter) }
+        let c = Choice(typeIt: typeIt, enter: enterFor(order[index]), code: codeMode && typeIt)
+        if let (s, i) = end() { s.commit(i, c) }
     }
 
     private func removePressed() {
@@ -122,6 +141,12 @@ final class Picker {
     private func enterPressed() {
         guard session != nil else { return }
         enterOverride = !enterFor(order[index])
+        show()
+    }
+
+    private func codePressed() {
+        guard session != nil else { return }
+        codeMode.toggle()
         show()
     }
 
