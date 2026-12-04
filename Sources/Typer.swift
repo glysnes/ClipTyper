@@ -88,6 +88,9 @@ final class Typer {
     /// Syntetisk Enter (etter innliming)
     func pressReturn() { press(Stroke(keyCode: CGKeyCode(kVK_Return)), Options()) }
 
+    /// Syntetisk Tab (mellom brukernavn og passord)
+    func pressTab() { press(Stroke(keyCode: CGKeyCode(kVK_Tab)), Options()) }
+
     private static let nonCoalesced = CGEventFlags(rawValue: 0x100)
 
     private func key(_ code: CGKeyCode, down: Bool, flags: CGEventFlags) {

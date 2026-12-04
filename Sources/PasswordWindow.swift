@@ -1,17 +1,20 @@
 import Cocoa
 
-// MARK: - Dialog for alias + passord
+// MARK: - Dialog for alias, brukernavn og passord
 
 enum EntryPrompt {
     /// askPassword: nil = ikke spør om passord, false = valgfritt (tomt beholder), true = påkrevd
-    static func run(title: String, info: String, alias: String = "", askPassword: Bool?,
-                    pressEnter: Bool = false) -> (alias: String, password: String?, pressEnter: Bool)? {
+    static func run(title: String, info: String, alias: String = "", username: String = "", askPassword: Bool?,
+                    pressEnter: Bool = false) -> (alias: String, username: String, password: String?, pressEnter: Bool)? {
         let aliasField = NSTextField(string: alias)
         aliasField.placeholderString = "Alias"
+        let userField = NSTextField(string: username)
+        userField.placeholderString = "Valgfritt"
         let pwField = NSSecureTextField(string: "")
         pwField.placeholderString = askPassword == false ? "Uendret" : "Passord"
 
-        var rows: [[NSView]] = [[NSTextField(labelWithString: "Alias:"), aliasField]]
+        var rows: [[NSView]] = [[NSTextField(labelWithString: "Alias:"), aliasField],
+                                [NSTextField(labelWithString: "Brukernavn:"), userField]]
         if askPassword != nil { rows.append([NSTextField(labelWithString: "Passord:"), pwField]) }
         let enterBox = NSButton(checkboxWithTitle: "Trykk Enter etterpå", target: nil, action: nil)
         enterBox.state = pressEnter ? .on : .off
@@ -39,7 +42,8 @@ enum EntryPrompt {
                 NSSound.beep()
                 continue
             }
-            return (newAlias, askPassword == nil || pw.isEmpty ? nil : pw, enterBox.state == .on)
+            let user = userField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (newAlias, user, askPassword == nil || pw.isEmpty ? nil : pw, enterBox.state == .on)
         }
     }
 }
@@ -79,6 +83,12 @@ final class PasswordWindowController: NSWindowController, NSTableViewDataSource,
         col.title = "Alias"
         col.resizingMask = .autoresizingMask
         table.addTableColumn(col)
+        let userCol = NSTableColumn(identifier: Self.userColumn)
+        userCol.title = "Brukernavn"
+        userCol.headerToolTip = "Hold ⇧⌘ og trykk U under ⇧⌘B for å skrive brukernavn, Tab og passord."
+        userCol.width = 130
+        userCol.resizingMask = .userResizingMask
+        table.addTableColumn(userCol)
         let enterCol = NSTableColumn(identifier: Self.enterColumn)
         enterCol.title = "↩ Enter"
         enterCol.headerToolTip = "Trykk Enter etter at passordet er limt inn/skrevet. ↩ under ⇧⌘B overstyrer."
@@ -108,7 +118,7 @@ final class PasswordWindowController: NSWindowController, NSTableViewDataSource,
         buttons.setHuggingPriority(.defaultLow, for: .horizontal)
 
         let info = NSTextField(labelWithString: "Passordene ligger i Nøkkelring og vises aldri her. Bruk ⇧⌘B for å velge.")
-        info.toolTip = "Hold ⇧⌘ og trykk ↩ for å slå Enter av/på for én innliming."
+        info.toolTip = "Hold ⇧⌘ og trykk ↩ for å slå Enter av/på, eller U for brukernavn ⇥ passord."
         info.font = .systemFont(ofSize: 11)
         info.textColor = .secondaryLabelColor
 
@@ -166,16 +176,17 @@ final class PasswordWindowController: NSWindowController, NSTableViewDataSource,
     @objc private func addEntry() {
         guard let r = EntryPrompt.run(title: "Nytt passord", info: "Aliaset vises i ⇧⌘B-lista. Passordet lagres i Nøkkelring.",
                                       askPassword: true), let pw = r.password else { return }
-        if store.add(alias: r.alias, password: pw, pressEnter: r.pressEnter) { reload(select: store.entries.count - 1) } else { keychainError() }
+        if store.add(alias: r.alias, username: r.username, password: pw, pressEnter: r.pressEnter) { reload(select: store.entries.count - 1) } else { keychainError() }
     }
 
     @objc private func editEntry() {
         let row = table.selectedRow
         guard store.entries.indices.contains(row) else { return }
         guard let r = EntryPrompt.run(title: "Endre oppføring", info: "La passordfeltet stå tomt for å beholde passordet.",
-                                      alias: store.entries[row].alias, askPassword: false,
+                                      alias: store.entries[row].alias, username: store.entries[row].username,
+                                      askPassword: false,
                                       pressEnter: store.entries[row].pressEnter) else { return }
-        if store.update(at: row, alias: r.alias, password: r.password, pressEnter: r.pressEnter) { reload(select: row) } else { keychainError() }
+        if store.update(at: row, alias: r.alias, username: r.username, password: r.password, pressEnter: r.pressEnter) { reload(select: row) } else { keychainError() }
     }
 
     @objc private func removeEntry() {
@@ -219,6 +230,7 @@ final class PasswordWindowController: NSWindowController, NSTableViewDataSource,
     // MARK: Tabell
 
     private static let enterColumn = NSUserInterfaceItemIdentifier("enter")
+    private static let userColumn = NSUserInterfaceItemIdentifier("user")
 
     func numberOfRows(in tableView: NSTableView) -> Int { store.entries.count }
 
@@ -233,14 +245,16 @@ final class PasswordWindowController: NSWindowController, NSTableViewDataSource,
             box.state = store.entries[row].pressEnter ? .on : .off
             return box
         }
-        let id = NSUserInterfaceItemIdentifier("aliasCell")
+        let isUser = tableColumn?.identifier == Self.userColumn
+        let id = NSUserInterfaceItemIdentifier(isUser ? "userCell" : "aliasCell")
         let field = tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField ?? {
             let f = NSTextField(labelWithString: "")
             f.identifier = id
             f.lineBreakMode = .byTruncatingTail
+            if isUser { f.textColor = .secondaryLabelColor }
             return f
         }()
-        field.stringValue = store.entries[row].alias
+        field.stringValue = isUser ? store.entries[row].username : store.entries[row].alias
         return field
     }
 

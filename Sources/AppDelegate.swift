@@ -154,6 +154,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Hold ⌥ ved slipp av ⇧⌘V/⇧⌘B for å skrive som tastetrykk", nil, enabled: false))
         menu.addItem(item("I Remote Desktop skrives det alltid – ⌥ limer inn", nil, enabled: false))
         menu.addItem(item("↩ under ⇧⌘B slår Enter etterpå av/på", nil, enabled: false))
+        menu.addItem(item("U under ⇧⌘B skriver brukernavn ⇥ passord", nil, enabled: false))
         let quit = NSMenuItem(title: "Avslutt", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
 
@@ -250,14 +251,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         history.poll()   // få med en kopiering fra de siste 0,3 s
         let items = history.items
         picker.begin(Picker.Session(
-            kind: .history, title: "Historikk", count: items.count, typeByDefault: frontmostIsRDP(),
+            kind: .history, title: "Historikk", count: items.count, typeByDefault: frontmostIsRDP(), target: target,
             label: { items[$0].concealed ? "••••••" : items[$0].text },
             enter: nil,
             code: true,
+            hasUser: nil,
             commit: { [weak self] i, c in
                 guard let self = self else { return }
                 self.history.promote(items[i])
-                self.deliver(items[i].text, secret: items[i].concealed, typeIt: c.typeIt, codeMode: c.code)
+                self.deliver(items[i].text, secret: items[i].concealed, typeIt: c.typeIt, codeMode: c.code,
+                             target: c.target)
             },
             save: { [weak self] i in self?.saveAsPassword(items[i].text) },
             remove: { [weak self] i in self?.history.remove(text: items[i].text) }))
@@ -271,14 +274,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !busy else { return }
         let entries = passwords.entries
         picker.begin(Picker.Session(
-            kind: .passwords, title: "Passord", count: entries.count, typeByDefault: frontmostIsRDP(),
+            kind: .passwords, title: "Passord", count: entries.count, typeByDefault: frontmostIsRDP(), target: target,
             label: { entries[$0].alias },
             enter: { entries[$0].pressEnter },
             code: false,
+            hasUser: { !entries[$0].username.isEmpty },
             commit: { [weak self] i, c in
                 guard let self = self else { return }
                 guard let pw = self.passwords.password(for: entries[i].id) else { NSSound.beep(); return }
-                self.deliver(pw, secret: true, typeIt: c.typeIt, pressEnter: c.enter)
+                self.deliver(pw, secret: true, typeIt: c.typeIt, pressEnter: c.enter,
+                             username: c.user ? entries[i].username : nil, target: c.target)
             },
             save: nil, remove: nil))
     }
@@ -292,18 +297,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return Self.rdpClients.contains(id)
     }
 
-    func deliver(_ text: String, secret: Bool, typeIt: Bool, pressEnter: Bool = false, codeMode: Bool = false) {
+    /// username: skrives/limes inn først, med Tab før teksten (innloggingsskjemaer)
+    func deliver(_ text: String, secret: Bool, typeIt: Bool, pressEnter: Bool = false, codeMode: Bool = false,
+                 username: String? = nil, target: Target? = nil) {
         guard ensureAccessibility() else { return }
         if typeIt {
-            typeText(text, countdown: 0, secret: secret, clearClipboard: false, pressEnter: pressEnter, codeMode: codeMode)
+            typeText(text, countdown: 0, secret: secret, clearClipboard: false, pressEnter: pressEnter,
+                     codeMode: codeMode, username: username, target: target)
         } else {
-            paste(text, secret: secret, pressEnter: pressEnter)
+            paste(text, secret: secret, pressEnter: pressEnter, username: username)
         }
     }
 
     /// Legger teksten på utklippstavlen og sender ⌘V. Hemmeligheter merkes og fjernes igjen etterpå.
     /// pressEnter: Enter sendes litt etter ⌘V, så mottakeren rekker å lime inn først.
-    func paste(_ text: String, secret: Bool, pressEnter: Bool = false) {
+    /// username: limes inn først, så Tab, så teksten. Mottakeren må rekke å lese utklippstavlen
+    /// før den byttes til passordet, derav pausen etter første ⌘V.
+    func paste(_ text: String, secret: Bool, pressEnter: Bool = false, username: String? = nil) {
         let pb = NSPasteboard.general
         let saved: [NSPasteboardItem]? = secret ? pb.pasteboardItems?.map { old in
             let copy = NSPasteboardItem()
@@ -311,25 +321,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return copy
         } : nil
 
-        let item = NSPasteboardItem()
-        item.setString(text, forType: .string)
-        if secret {
-            item.setString("", forType: .concealed)
-            item.setString("", forType: .transient)
+        /// Skriver til utklippstavlen og returnerer changeCount
+        func put(_ s: String, conceal: Bool) -> Int {
+            let item = NSPasteboardItem()
+            item.setString(s, forType: .string)
+            if conceal {
+                item.setString("", forType: .concealed)
+                item.setString("", forType: .transient)
+            }
+            pb.clearContents()
+            pb.writeObjects([item])
+            return pb.changeCount
         }
-        pb.clearContents()
-        pb.writeObjects([item])
-        let ourChange = pb.changeCount
+        // Brukernavnet er ikke hemmelig, men skal heller ikke havne i historikken
+        var ourChange = username.map { put($0, conceal: true) } ?? put(text, conceal: secret)
 
         let typer = self.typer
         DispatchQueue.global(qos: .userInitiated).async {
             typer.waitForModifierRelease(timeout: 0.5)
+            if username != nil {
+                typer.paste()
+                usleep(200_000)
+                typer.pressTab()
+                usleep(50_000)
+                ourChange = DispatchQueue.main.sync { put(text, conceal: secret) }
+            }
             typer.paste()
             if pressEnter {
                 usleep(150_000)
                 typer.pressReturn()
             }
             guard let saved = saved else { return }
+            let ourChange = ourChange
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 guard pb.changeCount == ourChange else { return }   // brukeren har kopiert noe nytt
                 pb.clearContents()
@@ -354,7 +377,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                    info: "Gi elementet et alias. Det er bare aliaset som vises i ⇧⌘B-lista.",
                                    askPassword: nil) {
             let pw = text.trimmingCharacters(in: .newlines)
-            if !passwords.add(alias: r.alias, password: pw, pressEnter: r.pressEnter) {
+            if !passwords.add(alias: r.alias, username: r.username, password: pw, pressEnter: r.pressEnter) {
                 alert("Kunne ikke lagre i Nøkkelring", "Passordet ble ikke lagret.")
             }
             passwordWindow?.reload()
@@ -429,13 +452,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// secret: feilmeldinger skal ikke avsløre innholdet.
     /// pressEnter: Enter til slutt – bare hvis hele teksten ble skrevet (ikke avbrutt med Esc).
     /// codeMode: nøytraliser auto-innrykk og autofullføring ved linjeskift (se `Typer.codeNewline`).
+    /// username: skrives først, med Tab mellom brukernavn og tekst.
     func typeText(_ raw: String, countdown: Int, secret: Bool, clearClipboard: Bool, pressEnter: Bool = false,
-                  codeMode: Bool = false) {
+                  codeMode: Bool = false, username: String? = nil, target: Target? = nil) {
         guard !busy else { return }
-        let text = Self.normalize(raw).trimmingCharacters(in: .newlines)
+        var text = Self.normalize(raw).trimmingCharacters(in: .newlines)
         guard !text.isEmpty else { NSSound.beep(); return }
+        if let user = username { text = Self.normalize(user) + "\t" + text }
 
-        let tgt = target
+        let tgt = target ?? self.target
         let map = tgt == .mac ? MacKeyMap.build() : WinKeyMap.build(tgt, swapISO: swapISO)
 
         var opts = Typer.Options()

@@ -8,19 +8,22 @@ import Security
 struct PasswordEntry: Codable {
     let id: String
     var alias: String
+    var username = ""        // valgfritt; skrives før passordet med Tab imellom (U under ⇧⌘B)
     var pressEnter = false   // trykk Enter etter at passordet er limt inn/skrevet
 
-    init(id: String, alias: String, pressEnter: Bool) {
+    init(id: String, alias: String, username: String, pressEnter: Bool) {
         self.id = id
         self.alias = alias
+        self.username = username
         self.pressEnter = pressEnter
     }
 
-    // Eldre lagrede oppføringer mangler pressEnter
+    // Eldre lagrede oppføringer mangler username/pressEnter
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         alias = try c.decode(String.self, forKey: .alias)
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
         pressEnter = try c.decodeIfPresent(Bool.self, forKey: .pressEnter) ?? false
     }
 }
@@ -47,8 +50,8 @@ final class PasswordStore {
         if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: defaultsKey) }
     }
 
-    func add(alias: String, password: String, pressEnter: Bool) -> Bool {
-        let entry = PasswordEntry(id: UUID().uuidString, alias: alias, pressEnter: pressEnter)
+    func add(alias: String, username: String, password: String, pressEnter: Bool) -> Bool {
+        let entry = PasswordEntry(id: UUID().uuidString, alias: alias, username: username, pressEnter: pressEnter)
         guard var secrets = loadSecrets() else { return false }
         secrets[entry.id] = password
         guard storeSecrets(secrets) else { return false }
@@ -59,13 +62,14 @@ final class PasswordStore {
     }
 
     /// password == nil beholder det lagrede passordet
-    func update(at index: Int, alias: String, password: String?, pressEnter: Bool) -> Bool {
+    func update(at index: Int, alias: String, username: String, password: String?, pressEnter: Bool) -> Bool {
         if let password = password {
             guard var secrets = loadSecrets() else { return false }
             secrets[entries[index].id] = password
             guard storeSecrets(secrets) else { return false }
         }
         entries[index].alias = alias
+        entries[index].username = username
         entries[index].pressEnter = pressEnter
         save()
         if let password = password { onPasswordSaved?(password) }

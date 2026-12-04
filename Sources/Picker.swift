@@ -4,9 +4,12 @@ import Carbon
 // MARK: - Bla-og-slipp
 // Mens ⇧⌘ holdes blar hvert trykk til neste element. Slipp = lim inn (eller tastetrykk i RDP-klienter).
 // Er ⌥ trykket i løpet av økten byttes det om – ⌥ huskes, så det spiller ingen rolle om den slippes før ⇧⌘.
-// I passordlista slår ↩ Enter-etterpå av/på for resten av økten, uansett hva som er valgt per passord.
+// I passordlista slår ↩ Enter-etterpå av/på for resten av økten, uansett hva som er valgt per passord,
+// og U slår av/på «brukernavn ⇥ passord» for oppføringer som har brukernavn.
 // I historikken slår K kodemodus av/på (gjelder bare når det skrives som tastetrykk): auto-innrykk og
 // autofullføring i kode-editorer nøytraliseres ved hvert linjeskift.
+// E bytter mellom norsk og engelsk (US) tastaturoppsett for denne økten (bare når det skrives som tastetrykk
+// og valgt oppsett er et Windows-oppsett) – uten å endre innstillingen i menyen.
 
 final class Picker {
     enum Kind { case history, passwords }
@@ -15,6 +18,8 @@ final class Picker {
         let typeIt: Bool   // skriv som tastetrykk
         let enter: Bool    // trykk Enter etterpå
         let code: Bool     // kodemodus
+        let user: Bool     // brukernavn + Tab før passordet
+        let target: Target // tastaturoppsett å skrive med
     }
 
     struct Session {
@@ -22,9 +27,11 @@ final class Picker {
         let title: String
         let count: Int
         let typeByDefault: Bool                 // skriv som tastetrykk uten ⌥ (RDP-klient i forgrunnen)
+        let target: Target                      // valgt tastaturoppsett i menyen
         let label: (Int) -> String              // det som vises i overlayet
         let enter: ((Int) -> Bool)?             // Enter etterpå som standard for elementet (nil = ikke aktuelt)
         let code: Bool                          // K: kodemodus er aktuelt
+        let hasUser: ((Int) -> Bool)?           // U: elementet har brukernavn (nil = ikke aktuelt)
         let commit: (Int, Choice) -> Void
         let save: ((Int) -> Void)?              // P: lagre i passordlista
         let remove: ((Int) -> Void)?            // ⌫: fjern fra lista
@@ -37,6 +44,16 @@ final class Picker {
     private var typeIt: Bool { (session?.typeByDefault ?? false) != optionSeen }
     private var enterOverride: Bool?  // satt med ↩ – gjelder resten av økten
     private var codeMode = false      // satt med K
+    private var userMode = false      // satt med U – gjelder resten av økten
+    private var layoutSwapped = false // satt med E – norsk ⇄ engelsk for denne økten
+    private var canSwapLayout: Bool { session.map { $0.target != .mac } ?? false }
+    private var effectiveTarget: Target {
+        guard let s = session else { return .norwegian }
+        guard layoutSwapped && canSwapLayout else { return s.target }
+        return s.target == .us ? .norwegian : .us
+    }
+    private func hasUser(_ i: Int) -> Bool { session?.hasUser?(i) ?? false }
+    private func userFor(_ i: Int) -> Bool { userMode && hasUser(i) }
     private func enterFor(_ i: Int) -> Bool { enterOverride ?? session?.enter?(i) ?? false }
     private var timer: Timer?
     private var tempKeys: [UInt32] = []
@@ -52,6 +69,8 @@ final class Picker {
         index = 0
         enterOverride = nil
         codeMode = false
+        userMode = false
+        layoutSwapped = false
         optionSeen = CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate)
 
         // Midlertidige taster så lenge økten varer (⌥ kan holdes nede mens man blar videre)
@@ -75,6 +94,18 @@ final class Picker {
             tempKeys += [
                 hk.register(kVK_ANSI_K, shiftCmd) { [weak self] in self?.codePressed() },
                 hk.register(kVK_ANSI_K, shiftCmd | optionKey) { [weak self] in self?.codePressed() },
+            ].compactMap { $0 }
+        }
+        if s.hasUser != nil {
+            tempKeys += [
+                hk.register(kVK_ANSI_U, shiftCmd) { [weak self] in self?.userPressed() },
+                hk.register(kVK_ANSI_U, shiftCmd | optionKey) { [weak self] in self?.userPressed() },
+            ].compactMap { $0 }
+        }
+        if s.target != .mac {
+            tempKeys += [
+                hk.register(kVK_ANSI_E, shiftCmd) { [weak self] in self?.layoutPressed() },
+                hk.register(kVK_ANSI_E, shiftCmd | optionKey) { [weak self] in self?.layoutPressed() },
             ].compactMap { $0 }
         }
         if s.save != nil {
@@ -101,22 +132,38 @@ final class Picker {
         let pasteNow = s.typeByDefault == optionSeen
         var action = pasteNow ? "lim inn" : "skriv som tastetrykk"
         var parts: [String] = []
+        let i = order[index]
+        if userFor(i) { action += ": brukernavn ⇥ passord" }
         if s.enter != nil, enterFor(order[index]) {
             action += " + Enter"
         }
         let codeActive = s.code && codeMode && !pasteNow
         if codeActive { action += " (kodemodus)" }
+        let swapActive = layoutSwapped && canSwapLayout && !pasteNow
+        if swapActive { action += effectiveTarget == .us ? " (engelsk)" : " (norsk)" }
         parts.append("Slipp: " + action)
         if !optionSeen { parts.append(pasteNow ? "⌥: skriv" : "⌥: lim inn") }
         if s.enter != nil { parts.append(enterFor(order[index]) ? "↩: uten Enter" : "↩: med Enter") }
+        if hasUser(i) { parts.append(userMode ? "U: bare passord" : "U: med brukernavn") }
         if s.code && !pasteNow { parts.append(codeMode ? "K: uten kodemodus" : "K: kodemodus") }
+        if canSwapLayout && !pasteNow { parts.append(effectiveTarget == .us ? "E: norsk" : "E: engelsk") }
         if s.save != nil { parts.append("P: lagre som passord") }
         if s.remove != nil { parts.append("⌫: fjern") }
         parts.append("Esc: avbryt")
         panel.show(header: "\(s.title)  \(index + 1)/\(order.count)",
-                   badge: s.enter != nil && enterFor(order[index]) ? "↩ Enter" : codeActive ? "{ } Kode" : nil,
+                   badge: badge(enter: s.enter != nil && enterFor(i), user: userFor(i), code: codeActive,
+                                layout: swapActive ? (effectiveTarget == .us ? "EN" : "NO") : nil),
                    body: s.label(order[index]), highlight: s.kind == .passwords,
                    hint: parts.joined(separator: "  ·  "))
+    }
+
+    private func badge(enter: Bool, user: Bool, code: Bool, layout: String?) -> String? {
+        var b: [String] = []
+        if let l = layout { b.append("⌨︎ " + l) }
+        if user { b.append("👤 ⇥") }
+        if enter { b.append("↩ Enter") }
+        if code { b.append("{ } Kode") }
+        return b.isEmpty ? nil : b.joined(separator: "  ")
     }
 
     private func checkModifiers() {
@@ -126,7 +173,8 @@ final class Picker {
             show()
         }
         guard !(flags.contains(.maskShift) && flags.contains(.maskCommand)) else { return }
-        let c = Choice(typeIt: typeIt, enter: enterFor(order[index]), code: codeMode && typeIt)
+        let c = Choice(typeIt: typeIt, enter: enterFor(order[index]), code: codeMode && typeIt,
+                       user: userFor(order[index]), target: effectiveTarget)
         if let (s, i) = end() { s.commit(i, c) }
     }
 
@@ -141,6 +189,19 @@ final class Picker {
     private func enterPressed() {
         guard session != nil else { return }
         enterOverride = !enterFor(order[index])
+        show()
+    }
+
+    private func userPressed() {
+        guard session != nil else { return }
+        guard hasUser(order[index]) else { NSSound.beep(); return }
+        userMode.toggle()
+        show()
+    }
+
+    private func layoutPressed() {
+        guard session != nil else { return }
+        layoutSwapped.toggle()
         show()
     }
 
