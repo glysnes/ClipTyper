@@ -39,9 +39,9 @@ cat > "$APP/Contents/Info.plist" <<EOF
 EOF
 
 # Fast signatur gjør at Nøkkelring- og Tilgjengelighet-tillatelser overlever ny bygging.
-# Lag den én gang i Nøkkelring: Sertifikatassistent → Opprett et sertifikat →
-# navn "ClipTyper Dev", identitetstype "Selvsignert rot", sertifikattype "Kodesignering".
-IDENTITY="ClipTyper Dev"
+# Sertifikatet er selvsignert (gyldig til 2046) og ligger i Nøkkelring. Installerte kopier godtar bare
+# oppdateringer signert med akkurat dette sertifikatet – ta vare på en sikkerhetskopi av det.
+IDENTITY="ClipTyper Signing"
 if security find-identity -p codesigning | grep -q "\"$IDENTITY\""; then
     codesign --force --deep -s "$IDENTITY" "$APP"
 elif [ "$REQUIRE_IDENTITY" = 1 ]; then

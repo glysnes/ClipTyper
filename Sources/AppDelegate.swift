@@ -428,7 +428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 typer.paste()
                 usleep(200_000)
                 typer.pressTab()
-                usleep(50_000)
+                usleep(useconds_t(Self.tabPauseSteps) * 50_000)
                 ourChange = DispatchQueue.main.sync { put(text, conceal: secret) }
             }
             typer.paste()
@@ -560,6 +560,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }.sorted().joined(separator: " ")
     }
 
+    /// Pause etter Tab mellom brukernavn og passord, i steg på 50 ms (400 ms)
+    static let tabPauseSteps = 8
+
     /// secret: feilmeldinger skal ikke avsløre innholdet.
     /// pressEnter: Enter til slutt – bare hvis hele teksten ble skrevet (ikke avbrutt med Esc).
     /// codeMode: nøytraliser auto-innrykk og autofullføring ved linjeskift (se `Typer.codeNewline`).
@@ -567,9 +570,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func typeText(_ raw: String, countdown: Int, secret: Bool, clearClipboard: Bool, pressEnter: Bool = false,
                   codeMode: Bool = false, username: String? = nil, target: Target? = nil) {
         guard !busy else { return }
-        var text = Self.normalize(raw).trimmingCharacters(in: .newlines)
+        let text = Self.normalize(raw).trimmingCharacters(in: .newlines)
         guard !text.isEmpty else { NSSound.beep(); return }
-        if let user = username { text = Self.normalize(user) + "\t" + text }
+        let user = username.map(Self.normalize)
 
         let tgt = target ?? self.target
         let map = tgt == .mac ? MacKeyMap.build() : WinKeyMap.build(tgt, swapISO: swapISO)
@@ -584,7 +587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if tgt != .mac {
             let special: Set<Character> = [" ", "\t", "\n", "\r", "\r\n"]
-            let missing = Set(text.filter { !special.contains($0) && map[$0] == nil })
+            let missing = Set(((user ?? "") + text).filter { !special.contains($0) && map[$0] == nil })
             if !missing.isEmpty {
                 alert("Kan ikke skrive alle tegnene", secret
                       ? "Teksten inneholder tegn som ikke finnes på valgt tastaturoppsett."
@@ -617,7 +620,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var ok = false
             if !typer.isCancelled {
                 DispatchQueue.main.async { self.showTitle("⌨︎…") }
-                ok = typer.type(text, map: map, opts)
+                if let user = user {
+                    ok = typer.type(user + "\t", map: map, opts)
+                    // Innloggingsskjemaer (særlig over RDP) bruker litt tid på å flytte fokus –
+                    // uten pausen forsvinner første tegn i passordet
+                    for _ in 0..<Self.tabPauseSteps where ok && !typer.isCancelled { usleep(50_000) }
+                    ok = ok && !typer.isCancelled
+                } else {
+                    ok = true
+                }
+                if ok { ok = typer.type(text, map: map, opts) }
                 if ok && pressEnter {
                     usleep(100_000)
                     ok = typer.type("\n", map: map, opts)

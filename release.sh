@@ -1,5 +1,5 @@
 #!/bin/bash
-# Lager en GitHub-utgivelse av versjonen i VERSION. Krever: gh (innlogget) og sertifikatet "ClipTyper Dev".
+# Lager en GitHub-utgivelse av versjonen i VERSION. Krever: gh (innlogget) og sertifikatet "ClipTyper Signing".
 # Bruk: øk VERSION, commit, og kjør ./release.sh ["Hva som er nytt"]
 set -e
 cd "$(dirname "$0")"

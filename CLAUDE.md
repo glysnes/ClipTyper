@@ -19,9 +19,9 @@ pkill -x ClipTyper; open ClipTyper.app       # restart after a build
 
 There are no tests or linter; verify by building (watch for `error`/`warning`) and exercising the app manually.
 
-The version lives in `VERSION` (written into Info.plist by `build.sh`). Bump it and commit before `release.sh`. Releases must be signed with "ClipTyper Dev" (`REQUIRE_IDENTITY=1`): installed copies accept an update only if it satisfies their own Designated Requirement (same certificate leaf), so changing the certificate breaks auto-update for everyone.
+The version lives in `VERSION` (written into Info.plist by `build.sh`). Bump it and commit before `release.sh`. Releases must be signed with "ClipTyper Signing" (`REQUIRE_IDENTITY=1`): installed copies accept an update only if it satisfies their own Designated Requirement (same certificate leaf), so changing the certificate breaks auto-update for everyone.
 
-`build.sh` compiles and signs in a temp dir and then moves the bundle here, because this folder is in iCloud Drive and File Provider xattrs make `codesign` fail in place. It signs with the self-signed identity "ClipTyper Dev" if present (falls back to ad-hoc). The stable signature keeps the Accessibility grant and login item across rebuilds; without a Team ID, Keychain still asks once per rebuild.
+`build.sh` compiles and signs in a temp dir and then moves the bundle here, because this folder is in iCloud Drive and File Provider xattrs make `codesign` fail in place. It signs with the self-signed identity "ClipTyper Signing" if present (falls back to ad-hoc). The stable signature keeps the Accessibility grant and login item across rebuilds; without a Team ID, Keychain still asks once per rebuild.
 
 ## Architecture
 

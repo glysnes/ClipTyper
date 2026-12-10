@@ -46,4 +46,4 @@ pkill -x ClipTyper; open ClipTyper.app
 1. Øk versjonsnummeret i `VERSION`, for eksempel `1.0.0` → `1.1.0`, og commit.
 2. Kjør `./release.sh "Kort beskrivelse av hva som er nytt"`.
 
-Skriptet bygger en universal-app (arm64 + x86_64), signerer med «ClipTyper Dev», tagger `vX.Y.Z`, pusher og legger `ClipTyper.zip` ut som GitHub Release. Uten beskrivelse lager GitHub utgivelsesnotater fra commitene.
+Skriptet bygger en universal-app (arm64 + x86_64), signerer med «ClipTyper Signing», tagger `vX.Y.Z`, pusher og legger `ClipTyper.zip` ut som GitHub Release. Uten beskrivelse lager GitHub utgivelsesnotater fra commitene.
