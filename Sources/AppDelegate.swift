@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let passwords = PasswordStore()
     let functions = FunctionStore()
     let picker = Picker()
+    let updater = Updater()
     var passwordWindow: PasswordWindowController?
     var functionWindow: FunctionWindowController?
     let statusMenu = NSMenu()
@@ -71,6 +72,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             buildMenu()
         }
         passwords.onPasswordSaved = { [weak self] pw in self?.forgetPassword(pw) }
+        updater.onChange = { [weak self] in self?.buildMenu() }
+        updater.start()
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(opts)
     }
@@ -104,6 +107,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.removeAllItems()
         menu.autoenablesItems = false
 
+        if let r = updater.available {
+            menu.addItem(item("Installer ClipTyper \(r.version)…", #selector(installUpdate)))
+            menu.addItem(.separator())
+        }
         menu.addItem(item("Skriv utklippstavlen  (⌃⌥⌘V)", #selector(typeFromMenu)))
         menu.addItem(item("Send Ctrl+Alt+Delete til Remote Desktop", #selector(sendCtrlAltDelete),
                           enabled: frontmostIsRDP()))
@@ -155,6 +162,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Tøm utklippstavlen etterpå", #selector(toggleClear), on: clearAfter))
         menu.addItem(.separator())
         menu.addItem(item("Start ved innlogging", #selector(toggleLaunchAtLogin), on: launchAtLogin))
+        menu.addItem(item(updater.checking ? "Ser etter oppdateringer…" : "Se etter oppdateringer…",
+                          #selector(checkForUpdates), enabled: !updater.checking))
+        menu.addItem(item("Versjon \(Updater.currentVersion)", nil, enabled: false))
         menu.addItem(.separator())
         menu.addItem(item("Esc avbryter skriving", nil, enabled: false))
         menu.addItem(item("Hold ⌥ ved slipp av ⇧⌘V/⇧⌘B/⇧⌘X for å skrive som tastetrykk", nil, enabled: false))
@@ -207,6 +217,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             alert("Kunne ikke endre oppstart ved innlogging", error.localizedDescription)
         }
         buildMenu()
+    }
+
+    @objc func checkForUpdates() {
+        updater.check { [weak self] error in
+            guard let self = self else { return }
+            if let error = error {
+                self.alert("Kunne ikke se etter oppdateringer", error)
+            } else if self.updater.available == nil {
+                self.alert("ClipTyper er oppdatert", "Versjon \(Updater.currentVersion) er den nyeste.")
+            } else {
+                self.installUpdate()
+            }
+        }
+    }
+
+    @objc func installUpdate() {
+        guard let r = updater.available else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        let a = NSAlert()
+        a.messageText = "Installere ClipTyper \(r.version)?"
+        a.informativeText = "Du har versjon \(Updater.currentVersion). ClipTyper lastes ned, byttes ut og startes på nytt."
+        a.addButton(withTitle: "Installer")
+        a.addButton(withTitle: "Se hva som er nytt")
+        a.addButton(withTitle: "Senere")
+        switch a.runModal() {
+        case .alertFirstButtonReturn:
+            showTitle("⬇")
+            updater.install(r) { [weak self] error in
+                self?.showIdle()
+                if let error = error { self?.alert("Oppdateringen feilet", error.localizedDescription) }
+            }
+        case .alertSecondButtonReturn:
+            NSWorkspace.shared.open(r.pageURL)
+        default: break
+        }
     }
 
     /// Undermenyen bygges hver gang den åpnes, så den alltid viser gjeldende historikk
