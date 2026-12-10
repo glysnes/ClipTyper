@@ -10,9 +10,11 @@ import Carbon
 // autofullføring i kode-editorer nøytraliseres ved hvert linjeskift.
 // E bytter mellom norsk og engelsk (US) tastaturoppsett for denne økten (bare når det skrives som tastetrykk
 // og valgt oppsett er et Windows-oppsett) – uten å endre innstillingen i menyen.
+// Funksjonslista (⇧⌘X) virker som passordlista: navnet vises stort, kommandoen under, og ↩ overstyrer Enter.
+// F i historikken lagrer elementet som funksjon.
 
 final class Picker {
-    enum Kind { case history, passwords }
+    enum Kind { case history, passwords, functions }
 
     struct Choice {
         let typeIt: Bool   // skriv som tastetrykk
@@ -29,11 +31,13 @@ final class Picker {
         let typeByDefault: Bool                 // skriv som tastetrykk uten ⌥ (RDP-klient i forgrunnen)
         let target: Target                      // valgt tastaturoppsett i menyen
         let label: (Int) -> String              // det som vises i overlayet
+        let detail: ((Int) -> String)?         // liten tekst under (kommandoen for funksjoner)
         let enter: ((Int) -> Bool)?             // Enter etterpå som standard for elementet (nil = ikke aktuelt)
         let code: Bool                          // K: kodemodus er aktuelt
         let hasUser: ((Int) -> Bool)?           // U: elementet har brukernavn (nil = ikke aktuelt)
         let commit: (Int, Choice) -> Void
         let save: ((Int) -> Void)?              // P: lagre i passordlista
+        let saveFunction: ((Int) -> Void)?      // F: lagre som funksjon
         let remove: ((Int) -> Void)?            // ⌫: fjern fra lista
     }
 
@@ -75,7 +79,12 @@ final class Picker {
 
         // Midlertidige taster så lenge økten varer (⌥ kan holdes nede mens man blar videre)
         let shiftCmd = shiftKey | cmdKey
-        let nextKey = s.kind == .history ? kVK_ANSI_V : kVK_ANSI_B
+        let nextKey: Int
+        switch s.kind {
+        case .history: nextKey = kVK_ANSI_V
+        case .passwords: nextKey = kVK_ANSI_B
+        case .functions: nextKey = kVK_ANSI_X
+        }
         let hk = HotKeys.shared
         tempKeys = [
             hk.register(nextKey, shiftCmd | optionKey) { [weak self] in self?.advance() },
@@ -114,6 +123,12 @@ final class Picker {
                 hk.register(kVK_ANSI_P, shiftCmd | optionKey) { [weak self] in self?.savePressed() },
             ].compactMap { $0 }
         }
+        if s.saveFunction != nil {
+            tempKeys += [
+                hk.register(kVK_ANSI_F, shiftCmd) { [weak self] in self?.saveFunctionPressed() },
+                hk.register(kVK_ANSI_F, shiftCmd | optionKey) { [weak self] in self?.saveFunctionPressed() },
+            ].compactMap { $0 }
+        }
 
         let t = Timer(timeInterval: 0.03, repeats: true) { [weak self] _ in self?.checkModifiers() }
         RunLoop.main.add(t, forMode: .common)
@@ -148,13 +163,23 @@ final class Picker {
         if s.code && !pasteNow { parts.append(codeMode ? "K: uten kodemodus" : "K: kodemodus") }
         if canSwapLayout && !pasteNow { parts.append(effectiveTarget == .us ? "E: norsk" : "E: engelsk") }
         if s.save != nil { parts.append("P: lagre som passord") }
+        if s.saveFunction != nil { parts.append("F: lagre som funksjon") }
         if s.remove != nil { parts.append("⌫: fjern") }
         parts.append("Esc: avbryt")
         panel.show(header: "\(s.title)  \(index + 1)/\(order.count)",
                    badge: badge(enter: s.enter != nil && enterFor(i), user: userFor(i), code: codeActive,
                                 layout: swapActive ? (effectiveTarget == .us ? "EN" : "NO") : nil),
-                   body: s.label(order[index]), highlight: s.kind == .passwords,
+                   body: s.label(i), detail: s.detail?(i), highlight: s.kind != .history, tint: tint(s.kind),
                    hint: parts.joined(separator: "  ·  "))
+    }
+
+    /// Fargen viser hvilken liste fingrene blar i: gul = historikk, rød = passord, blå = funksjoner
+    private func tint(_ kind: Kind) -> NSColor {
+        switch kind {
+        case .history: return .systemYellow
+        case .passwords: return .systemRed
+        case .functions: return .systemBlue
+        }
     }
 
     private func badge(enter: Bool, user: Bool, code: Bool, layout: String?) -> String? {
@@ -215,6 +240,10 @@ final class Picker {
         if let (s, i) = end() { s.save?(i) }
     }
 
+    private func saveFunctionPressed() {
+        if let (s, i) = end() { s.saveFunction?(i) }
+    }
+
     private func end() -> (Session, Int)? {
         guard let s = session else { return nil }
         timer?.invalidate()
@@ -233,6 +262,7 @@ final class OverlayPanel: NSPanel {
     private let width: CGFloat = 460
     private let headerLabel = NSTextField(labelWithString: "")
     private let bodyLabel = NSTextField(wrappingLabelWithString: "")
+    private let detailLabel = NSTextField(wrappingLabelWithString: "")
     private let hintLabel = NSTextField(wrappingLabelWithString: "")
     private let effect = NSVisualEffectView()
 
@@ -255,7 +285,16 @@ final class OverlayPanel: NSPanel {
         effect.wantsLayer = true
         effect.layer?.cornerRadius = 12
         effect.layer?.masksToBounds = true
+        effect.layer?.borderWidth = 2
         contentView = effect
+        // Alltid mørkt: med lyst utseende blir HUD-materialet lysegrått over hvit bakgrunn,
+        // og den gule/fargede teksten blir vanskelig å lese.
+        appearance = NSAppearance(named: .darkAqua)
+        let dim = NSView(frame: effect.bounds)
+        dim.autoresizingMask = [.width, .height]
+        dim.wantsLayer = true
+        dim.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.55).cgColor
+        effect.addSubview(dim)
 
         headerLabel.font = .systemFont(ofSize: 11, weight: .semibold)
         headerLabel.textColor = .secondaryLabelColor
@@ -264,11 +303,17 @@ final class OverlayPanel: NSPanel {
         bodyLabel.lineBreakMode = .byTruncatingTail
         bodyLabel.cell?.truncatesLastVisibleLine = true
         bodyLabel.preferredMaxLayoutWidth = width - 32
+        detailLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        detailLabel.textColor = .secondaryLabelColor
+        detailLabel.maximumNumberOfLines = 4
+        detailLabel.lineBreakMode = .byTruncatingTail
+        detailLabel.cell?.truncatesLastVisibleLine = true
+        detailLabel.preferredMaxLayoutWidth = width - 32
         hintLabel.font = .systemFont(ofSize: 11)
         hintLabel.textColor = .secondaryLabelColor
         hintLabel.preferredMaxLayoutWidth = width - 32
 
-        let stack = NSStackView(views: [headerLabel, bodyLabel, hintLabel])
+        let stack = NSStackView(views: [headerLabel, bodyLabel, detailLabel, hintLabel])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 6
@@ -288,8 +333,11 @@ final class OverlayPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 
     /// badge: vises i aksentfarge etter overskriften (f.eks. «↩ Enter»)
-    /// highlight: kort tekst (passordalias) vises stort og i farge
-    func show(header: String, badge: String? = nil, body: String, highlight: Bool = false, hint: String) {
+    /// highlight: kort tekst (passordalias, funksjonsnavn) vises stort
+    /// detail: liten tekst under (kommandoen bak en funksjon)
+    /// tint: farge på teksten og rammen
+    func show(header: String, badge: String? = nil, body: String, detail: String? = nil, highlight: Bool = false,
+              tint: NSColor = .systemYellow, hint: String) {
         let h = NSMutableAttributedString(string: header, attributes: [.foregroundColor: NSColor.secondaryLabelColor])
         if let badge = badge {
             h.append(NSAttributedString(string: "   " + badge, attributes: [.foregroundColor: NSColor.controlAccentColor]))
@@ -297,8 +345,11 @@ final class OverlayPanel: NSPanel {
         h.addAttribute(.font, value: headerLabel.font!, range: NSRange(location: 0, length: h.length))
         headerLabel.attributedStringValue = h
         bodyLabel.font = highlight ? .systemFont(ofSize: 18, weight: .semibold) : .systemFont(ofSize: 14)
-        bodyLabel.textColor = highlight ? .systemYellow : .labelColor
+        bodyLabel.textColor = tint
+        effect.layer?.borderColor = tint.withAlphaComponent(0.8).cgColor
         bodyLabel.stringValue = body.count > 600 ? String(body.prefix(600)) + "…" : body
+        detailLabel.isHidden = detail == nil
+        detailLabel.stringValue = detail.map { $0.count > 300 ? String($0.prefix(300)) + "…" : $0 } ?? ""
         hintLabel.stringValue = hint
         effect.layoutSubtreeIfNeeded()
         setContentSize(effect.fittingSize)

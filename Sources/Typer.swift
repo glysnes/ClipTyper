@@ -85,6 +85,21 @@ final class Typer {
         modifier(CGKeyCode(kVK_Command), flags: [])
     }
 
+    /// Syntetisk Ctrl+Alt+Delete. Fremover-slett (fn+⌫) blir Delete på Windows-siden;
+    /// RDP-klienten videresender kombinasjonen, og serveren tolker den som Secure Attention Sequence.
+    func ctrlAltDelete() {
+        let lCtrl = CGEventFlags(rawValue: CGEventFlags.maskControl.rawValue | 0x01)
+        let lAlt  = CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | 0x20)
+        let both  = lCtrl.union(lAlt)
+        let del = CGKeyCode(kVK_ForwardDelete)
+        modifier(CGKeyCode(kVK_Control), flags: lCtrl); usleep(30_000)
+        modifier(CGKeyCode(kVK_Option), flags: both); usleep(30_000)
+        key(del, down: true, flags: both); usleep(30_000)
+        key(del, down: false, flags: both); usleep(30_000)
+        modifier(CGKeyCode(kVK_Option), flags: lCtrl); usleep(30_000)
+        modifier(CGKeyCode(kVK_Control), flags: [])
+    }
+
     /// Syntetisk Enter (etter innliming)
     func pressReturn() { press(Stroke(keyCode: CGKeyCode(kVK_Return)), Options()) }
 

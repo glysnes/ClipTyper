@@ -9,8 +9,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let typer = Typer()
     let history = ClipboardHistory()
     let passwords = PasswordStore()
+    let functions = FunctionStore()
     let picker = Picker()
     var passwordWindow: PasswordWindowController?
+    var functionWindow: FunctionWindowController?
     let statusMenu = NSMenu()
     let historyMenu = NSMenu()
     var escMonitor: Any?
@@ -103,6 +105,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.autoenablesItems = false
 
         menu.addItem(item("Skriv utklippstavlen  (⌃⌥⌘V)", #selector(typeFromMenu)))
+        menu.addItem(item("Send Ctrl+Alt+Delete til Remote Desktop", #selector(sendCtrlAltDelete),
+                          enabled: frontmostIsRDP()))
         menu.addItem(item("Historikk  (⇧⌘V)", nil, enabled: false))
         let removeItem = NSMenuItem(title: "   Fjern element", action: nil, keyEquivalent: "")
         historyMenu.delegate = self
@@ -113,6 +117,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                           on: persistHistory && HistoryVault.isAvailable, enabled: HistoryVault.isAvailable))
         menu.addItem(item("Passordliste  (⇧⌘B)", nil, enabled: false))
         menu.addItem(item("   Administrer…", #selector(showPasswords)))
+        menu.addItem(item("Funksjoner  (⇧⌘X)", nil, enabled: false))
+        menu.addItem(item("   Administrer…", #selector(showFunctions)))
         menu.addItem(.separator())
 
         menu.addItem(item("Oppsett på målmaskinen:", nil, enabled: false))
@@ -151,9 +157,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Start ved innlogging", #selector(toggleLaunchAtLogin), on: launchAtLogin))
         menu.addItem(.separator())
         menu.addItem(item("Esc avbryter skriving", nil, enabled: false))
-        menu.addItem(item("Hold ⌥ ved slipp av ⇧⌘V/⇧⌘B for å skrive som tastetrykk", nil, enabled: false))
+        menu.addItem(item("Hold ⌥ ved slipp av ⇧⌘V/⇧⌘B/⇧⌘X for å skrive som tastetrykk", nil, enabled: false))
         menu.addItem(item("I Remote Desktop skrives det alltid – ⌥ limer inn", nil, enabled: false))
-        menu.addItem(item("↩ under ⇧⌘B slår Enter etterpå av/på", nil, enabled: false))
+        menu.addItem(item("↩ under ⇧⌘B/⇧⌘X slår Enter etterpå av/på", nil, enabled: false))
         menu.addItem(item("U under ⇧⌘B skriver brukernavn ⇥ passord", nil, enabled: false))
         let quit = NSMenuItem(title: "Avslutt", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
@@ -231,6 +237,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         passwordWindow?.present()
     }
 
+    @objc func showFunctions() {
+        if functionWindow == nil { functionWindow = FunctionWindowController(store: functions) }
+        functionWindow?.present()
+    }
+
     // MARK: Hurtigtaster
 
     func registerHotKeys() {
@@ -238,6 +249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hk.register(kVK_ANSI_V, cmdKey | optionKey | controlKey) { [weak self] in self?.start(countdown: 0) }
         hk.register(kVK_ANSI_V, cmdKey | shiftKey) { [weak self] in self?.pickHistory() }
         hk.register(kVK_ANSI_B, cmdKey | shiftKey) { [weak self] in self?.pickPassword() }
+        hk.register(kVK_ANSI_X, cmdKey | shiftKey) { [weak self] in self?.pickFunction() }
     }
 
     // MARK: Bla-og-slipp
@@ -253,6 +265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         picker.begin(Picker.Session(
             kind: .history, title: "Historikk", count: items.count, typeByDefault: frontmostIsRDP(), target: target,
             label: { items[$0].concealed ? "••••••" : items[$0].text },
+            detail: nil,
             enter: nil,
             code: true,
             hasUser: nil,
@@ -263,6 +276,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                              target: c.target)
             },
             save: { [weak self] i in self?.saveAsPassword(items[i].text) },
+            saveFunction: { [weak self] i in
+                guard !items[i].concealed else { NSSound.beep(); return }   // hemmeligheter hører ikke hjemme her
+                self?.saveAsFunction(items[i].text)
+            },
             remove: { [weak self] i in self?.history.remove(text: items[i].text) }))
     }
 
@@ -276,6 +293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         picker.begin(Picker.Session(
             kind: .passwords, title: "Passord", count: entries.count, typeByDefault: frontmostIsRDP(), target: target,
             label: { entries[$0].alias },
+            detail: nil,
             enter: { entries[$0].pressEnter },
             code: false,
             hasUser: { !entries[$0].username.isEmpty },
@@ -285,7 +303,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.deliver(pw, secret: true, typeIt: c.typeIt, pressEnter: c.enter,
                              username: c.user ? entries[i].username : nil, target: c.target)
             },
-            save: nil, remove: nil))
+            save: nil, saveFunction: nil, remove: nil))
+    }
+
+    func pickFunction() {
+        if let kind = picker.activeKind {
+            if kind == .functions { picker.advance() }
+            return
+        }
+        guard !busy else { return }
+        let entries = functions.entries
+        picker.begin(Picker.Session(
+            kind: .functions, title: "Funksjoner", count: entries.count, typeByDefault: frontmostIsRDP(), target: target,
+            label: { entries[$0].name },
+            detail: { entries[$0].command },
+            enter: { entries[$0].pressEnter },
+            code: false,   // kodemodus sender Esc, som tømmer linja i PowerShell
+            hasUser: nil,
+            commit: { [weak self] i, c in
+                self?.deliver(entries[i].command, secret: false, typeIt: c.typeIt, pressEnter: c.enter,
+                              transient: true, target: c.target)
+            },
+            save: nil, saveFunction: nil, remove: nil))
     }
 
     /// RDP-klienter synkroniserer ikke utklippstavlen før de får fokus, og overlayet tar aldri fokus –
@@ -298,14 +337,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// username: skrives/limes inn først, med Tab før teksten (innloggingsskjemaer)
+    /// transient: holdes utenfor historikken, og utklippstavlen settes tilbake etterpå (funksjoner)
     func deliver(_ text: String, secret: Bool, typeIt: Bool, pressEnter: Bool = false, codeMode: Bool = false,
-                 username: String? = nil, target: Target? = nil) {
+                 username: String? = nil, transient: Bool = false, target: Target? = nil) {
         guard ensureAccessibility() else { return }
         if typeIt {
             typeText(text, countdown: 0, secret: secret, clearClipboard: false, pressEnter: pressEnter,
                      codeMode: codeMode, username: username, target: target)
         } else {
-            paste(text, secret: secret, pressEnter: pressEnter, username: username)
+            paste(text, secret: secret, pressEnter: pressEnter, username: username, transient: transient)
         }
     }
 
@@ -313,9 +353,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// pressEnter: Enter sendes litt etter ⌘V, så mottakeren rekker å lime inn først.
     /// username: limes inn først, så Tab, så teksten. Mottakeren må rekke å lese utklippstavlen
     /// før den byttes til passordet, derav pausen etter første ⌘V.
-    func paste(_ text: String, secret: Bool, pressEnter: Bool = false, username: String? = nil) {
+    /// transient: ikke hemmelig, men skal verken i historikken eller bli liggende på utklippstavlen.
+    func paste(_ text: String, secret: Bool, pressEnter: Bool = false, username: String? = nil,
+               transient: Bool = false) {
         let pb = NSPasteboard.general
-        let saved: [NSPasteboardItem]? = secret ? pb.pasteboardItems?.map { old in
+        let saved: [NSPasteboardItem]? = secret || transient ? pb.pasteboardItems?.map { old in
             let copy = NSPasteboardItem()
             for t in old.types { if let d = old.data(forType: t) { copy.setData(d, forType: t) } }
             return copy
@@ -325,10 +367,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         func put(_ s: String, conceal: Bool) -> Int {
             let item = NSPasteboardItem()
             item.setString(s, forType: .string)
-            if conceal {
-                item.setString("", forType: .concealed)
-                item.setString("", forType: .transient)
-            }
+            if conceal { item.setString("", forType: .concealed) }
+            if conceal || transient { item.setString("", forType: .transient) }
             pb.clearContents()
             pb.writeObjects([item])
             return pb.changeCount
@@ -385,9 +425,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         previous?.activate()
     }
 
+    func saveAsFunction(_ text: String) {
+        let previous = NSWorkspace.shared.frontmostApplication
+        if let r = FunctionPrompt.run(title: "Lagre som funksjon",
+                                      info: "Gi kommandoen et navn. Navnet vises i ⇧⌘X-lista.",
+                                      command: text.trimmingCharacters(in: .newlines)) {
+            functions.add(name: r.name, command: r.command, pressEnter: r.pressEnter)
+            functionWindow?.reload()
+        }
+        previous?.activate()
+    }
+
     // MARK: Skriving
 
     @objc func typeFromMenu() { start(countdown: countdownSeconds) }
+
+    /// Menylinjeappen tar ikke fokus, så RDP-klienten er fortsatt frontmost når menyvalget kjøres.
+    /// Bare til RDP-klienter – på Mac-en selv har kombinasjonen ingen mening.
+    @objc func sendCtrlAltDelete() {
+        guard !busy, ensureAccessibility() else { return }
+        guard frontmostIsRDP() else { NSSound.beep(); return }
+        busy = true
+        let typer = self.typer
+        DispatchQueue.global(qos: .userInitiated).async {
+            usleep(200_000)   // la menyen lukke seg
+            typer.waitForModifierRelease()
+            typer.ctrlAltDelete()
+            DispatchQueue.main.async { self.busy = false }
+        }
+    }
 
     func alert(_ title: String, _ text: String) {
         NSApp.activate(ignoringOtherApps: true)
