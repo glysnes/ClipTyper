@@ -310,7 +310,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         picker.begin(Picker.Session(
             kind: .history, title: "Historikk", count: items.count, typeByDefault: frontmostIsRDP(), target: target,
             label: { items[$0].concealed ? "••••••" : items[$0].text },
-            detail: nil,
             enter: nil,
             code: true,
             hasUser: nil,
@@ -325,7 +324,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard !items[i].concealed else { NSSound.beep(); return }   // hemmeligheter hører ikke hjemme her
                 self?.saveAsFunction(items[i].text)
             },
-            remove: { [weak self] i in self?.history.remove(text: items[i].text) }))
+            remove: { [weak self] i in self?.history.remove(text: items[i].text) },
+            concealed: { items[$0].concealed }))
     }
 
     func pickPassword() {
@@ -338,7 +338,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         picker.begin(Picker.Session(
             kind: .passwords, title: "Passord", count: entries.count, typeByDefault: frontmostIsRDP(), target: target,
             label: { entries[$0].alias },
-            detail: nil,
             enter: { entries[$0].pressEnter },
             code: false,
             hasUser: { !entries[$0].username.isEmpty },
@@ -361,7 +360,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         picker.begin(Picker.Session(
             kind: .functions, title: "Funksjoner", count: entries.count, typeByDefault: frontmostIsRDP(), target: target,
             label: { entries[$0].name },
-            detail: { entries[$0].command },
             enter: { entries[$0].pressEnter },
             code: false,   // kodemodus sender Esc, som tømmer linja i PowerShell
             hasUser: nil,
