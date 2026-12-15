@@ -14,7 +14,7 @@ ClipTyper is a macOS menu bar app (Swift/AppKit, no Xcode project) that types te
 ```bash
 ./build.sh                                   # compiles Sources/*.swift → ./ClipTyper.app (signed)
 pkill -x ClipTyper; open ClipTyper.app       # restart after a build
-./release.sh "notes"                         # builds universal, tags v$(cat VERSION), pushes, publishes a GitHub Release with ClipTyper.zip
+./release.sh "notes"                         # builds for Apple Silicon (arm64 only), tags v$(cat VERSION), pushes, publishes a GitHub Release with ClipTyper.zip
 ```
 
 There are no tests or linter; verify by building (watch for `error`/`warning`) and exercising the app manually.

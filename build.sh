@@ -11,15 +11,8 @@ mkdir -p "$APP/Contents/MacOS"
 
 VERSION="$(tr -d '[:space:]' < VERSION)"
 BIN="$APP/Contents/MacOS/ClipTyper"
-if [ "$UNIVERSAL" = 1 ]; then
-    # Utgivelser bygges for både Apple Silicon og Intel
-    for ARCH in arm64 x86_64; do
-        swiftc -O -target "$ARCH-apple-macos13.0" Sources/*.swift -o "$WORK/ClipTyper-$ARCH" -framework Cocoa -framework Carbon
-    done
-    lipo -create "$WORK/ClipTyper-arm64" "$WORK/ClipTyper-x86_64" -output "$BIN"
-else
-    swiftc -O -target "$(uname -m)-apple-macos13.0" Sources/*.swift -o "$BIN" -framework Cocoa -framework Carbon
-fi
+# Bare Apple Silicon – Intel-Macer støttes ikke
+swiftc -O -target arm64-apple-macos13.0 Sources/*.swift -o "$BIN" -framework Cocoa -framework Carbon
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

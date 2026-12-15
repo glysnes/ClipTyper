@@ -17,9 +17,9 @@ fi
 # Bygges utenfor iCloud Drive – File Provider-xattr gjør at streng signaturkontroll feiler
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
-UNIVERSAL=1 REQUIRE_IDENTITY=1 BUILD_DEST="$OUT" ./build.sh
+REQUIRE_IDENTITY=1 BUILD_DEST="$OUT" ./build.sh
 codesign --verify --deep --strict "$OUT/ClipTyper.app"
-lipo -archs "$OUT/ClipTyper.app/Contents/MacOS/ClipTyper"
+[ "$(lipo -archs "$OUT/ClipTyper.app/Contents/MacOS/ClipTyper")" = arm64 ] || { echo "Forventet bare arm64." >&2; exit 1; }
 ditto -c -k --norsrc --noextattr --noqtn --keepParent "$OUT/ClipTyper.app" "$OUT/ClipTyper.zip"
 
 # Samme kontroll som appen gjør før den installerer en oppdatering
