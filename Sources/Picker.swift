@@ -44,8 +44,9 @@ final class Picker {
     private var session: Session?
     private var order: [Int] = []   // gjenværende indekser i økten (⌫ fjerner herfra)
     private var index = 0
-    private var optionSeen = false  // ⌥ er sett i løpet av økten
-    private var typeIt: Bool { (session?.typeByDefault ?? false) != optionSeen }
+    private var optionFlipped = false  // hvert nytt trykk på ⌥ bytter mellom å skrive og lime inn
+    private var optionDown = false     // ⌥ holdes nede nå (for å se nye trykk)
+    private var typeIt: Bool { (session?.typeByDefault ?? false) != optionFlipped }
     private var enterOverride: Bool?  // satt med ↩ – gjelder resten av økten
     private var codeMode = false      // satt med K
     private var userMode = false      // satt med U – gjelder resten av økten
@@ -75,7 +76,8 @@ final class Picker {
         codeMode = false
         userMode = false
         layoutSwapped = false
-        optionSeen = CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate)
+        optionDown = CGEventSource.flagsState(.combinedSessionState).contains(.maskAlternate)
+        optionFlipped = optionDown
 
         // Midlertidige taster så lenge økten varer (⌥ kan holdes nede mens man blar videre)
         let shiftCmd = shiftKey | cmdKey
@@ -145,29 +147,46 @@ final class Picker {
     /// roll: hjulet ruller ett hakk opp (neste element glir inn i fokus)
     private func show(roll: Bool = false) {
         guard let s = session else { return }
-        let pasteNow = s.typeByDefault == optionSeen
+        let pasteNow = s.typeByDefault == optionFlipped
         let i = order[index]
         let codeActive = s.code && codeMode && !pasteNow
         let swapActive = layoutSwapped && canSwapLayout && !pasteNow
         let concealed = s.concealed?(i) ?? false
 
-        var flags: [(symbol: String, text: String)] = []
-        if userFor(i) { flags.append(("person.fill", "Brukernavn")) }
-        if s.enter != nil, enterFor(i) { flags.append(("return", "Enter")) }
-        if codeActive { flags.append(("curlybraces", "Kode")) }
-        if swapActive { flags.append(("globe", effectiveTarget == .us ? "EN" : "NO")) }
+        // Faste plasser hele økten: et valg som er av vises dempet i stedet for å forsvinne,
+        // så merkelappene ikke flytter seg når man bytter mellom å skrive og lime inn
+        var flags: [OverlayFlag] = []
+        if s.hasUser != nil { flags.append(OverlayFlag("person.fill", "Brukernavn", on: userFor(i))) }
+        if s.enter != nil { flags.append(OverlayFlag("return", "Enter", on: enterFor(i))) }
+        if s.code { flags.append(OverlayFlag("curlybraces", "Kode", on: codeActive)) }
+        if canSwapLayout {
+            flags.append(OverlayFlag("globe", effectiveTarget == .us ? "EN" : "NO", variants: ["EN", "NO"], on: swapActive))
+        }
 
-        // Samme taster hele økten (det som ikke gjelder nå vises dempet), så overlayet ikke endrer størrelse
-        var hints: [(key: String, label: String, enabled: Bool)] = [(nextKeyLabel(s.kind), "neste", true)]
-        hints.append(("⌥", optionSeen ? "byttet" : (pasteNow ? "skriv i stedet" : "lim inn i stedet"), !optionSeen))
-        if s.enter != nil { hints.append(("↩", enterFor(i) ? "uten Enter" : "med Enter", true)) }
-        if s.hasUser != nil { hints.append(("U", userMode ? "bare passord" : "med brukernavn", hasUser(i))) }
-        if s.code { hints.append(("K", codeMode ? "uten kodemodus" : "kodemodus", !pasteNow)) }
-        if canSwapLayout { hints.append(("E", effectiveTarget == .us ? "norsk" : "engelsk", !pasteNow)) }
-        if s.save != nil { hints.append(("P", "lagre som passord", true)) }
-        if s.saveFunction != nil { hints.append(("F", "lagre som funksjon", !concealed)) }
-        if s.remove != nil { hints.append(("⌫", "fjern", true)) }
-        hints.append(("Esc", "avbryt", true))
+        // Samme taster hele økten (det som ikke gjelder nå vises dempet), og hver forklaring er like bred
+        // som sin lengste variant, så tastene står på samme plass uansett hva de viser
+        var hints: [OverlayHint] = [OverlayHint(nextKeyLabel(s.kind), "neste")]
+        hints.append(OverlayHint("⌥", pasteNow ? "skriv i stedet" : "lim inn i stedet",
+                                 variants: ["skriv i stedet", "lim inn i stedet"]))
+        if s.enter != nil {
+            hints.append(OverlayHint("↩", enterFor(i) ? "uten Enter" : "med Enter", variants: ["uten Enter", "med Enter"]))
+        }
+        if s.hasUser != nil {
+            hints.append(OverlayHint("U", userMode ? "bare passord" : "med brukernavn",
+                                     variants: ["bare passord", "med brukernavn"], enabled: hasUser(i)))
+        }
+        if s.code {
+            hints.append(OverlayHint("K", codeMode ? "uten kodemodus" : "kodemodus",
+                                     variants: ["uten kodemodus", "kodemodus"], enabled: !pasteNow))
+        }
+        if canSwapLayout {
+            hints.append(OverlayHint("E", effectiveTarget == .us ? "norsk" : "engelsk",
+                                     variants: ["norsk", "engelsk"], enabled: !pasteNow))
+        }
+        if s.save != nil { hints.append(OverlayHint("P", "lagre som passord")) }
+        if s.saveFunction != nil { hints.append(OverlayHint("F", "lagre som funksjon", enabled: !concealed)) }
+        if s.remove != nil { hints.append(OverlayHint("⌫", "fjern")) }
+        hints.append(OverlayHint("Esc", "avbryt"))
 
         // Rullehjulet: opptil to naboer over og under. Over vises bare elementer som faktisk ligger før
         // (ingen omløp), så det er tomt over det første – da ser man at man står på det første. Under går
@@ -217,9 +236,10 @@ final class Picker {
 
     private func checkModifiers() {
         let flags = CGEventSource.flagsState(.combinedSessionState)
-        if flags.contains(.maskAlternate) && !optionSeen {
-            optionSeen = true
-            show()
+        let alt = flags.contains(.maskAlternate)
+        if alt != optionDown {
+            optionDown = alt
+            if alt { optionFlipped.toggle(); show() }
         }
         guard !(flags.contains(.maskShift) && flags.contains(.maskCommand)) else { return }
         let c = Choice(typeIt: typeIt, enter: enterFor(order[index]), code: codeMode && typeIt,
@@ -293,9 +313,31 @@ struct OverlayContent {
     var concealed: Bool                             // skjult innhold – vises ikke
     var action: String                              // hva som skjer når ⇧⌘ slippes
     var actionSymbol: String
-    var flags: [(symbol: String, text: String)]     // aktive valg (Enter, kodemodus …)
+    var flags: [OverlayFlag]                        // valg (Enter, kodemodus …), på eller av
     var wheel: [WheelItem]                          // elementene i hjulet, med plass (0 = valgt)
-    var hints: [(key: String, label: String, enabled: Bool)]   // tastetopp + forklaring
+    var hints: [OverlayHint]                        // tastetopp + forklaring
+}
+
+/// Merkelapp for et valg. variants: alle tekster den kan vise, så bredden er fast.
+struct OverlayFlag {
+    let symbol: String
+    let text: String
+    let variants: [String]
+    let on: Bool
+    init(_ symbol: String, _ text: String, variants: [String] = [], on: Bool) {
+        self.symbol = symbol; self.text = text; self.variants = variants; self.on = on
+    }
+}
+
+/// Tastetopp + forklaring. variants: alle forklaringer den kan vise, så bredden er fast.
+struct OverlayHint {
+    let key: String
+    let label: String
+    let variants: [String]
+    let enabled: Bool
+    init(_ key: String, _ label: String, variants: [String] = [], enabled: Bool = true) {
+        self.key = key; self.label = label; self.variants = variants; self.enabled = enabled
+    }
 }
 
 struct WheelItem {
@@ -376,7 +418,7 @@ final class OverlayPanel: NSPanel {
 
     /// animated: radene i hjulet glir til nye plasser (neste, ⌫); ellers oppdateres de på stedet
     func show(_ c: OverlayContent, animated: Bool = false) {
-        let hints = flow(c.hints.map { hint($0.key, $0.label, enabled: $0.enabled) }, hSpacing: 14, vSpacing: 7)
+        let hints = flow(c.hints.map { hint($0) }, hSpacing: 14, vSpacing: 7)
         let w: WheelView
         if let existing = wheel {
             // Hjulet blir stående; bare topptekst, handlingslinje og taster byttes
@@ -585,7 +627,7 @@ final class OverlayPanel: NSPanel {
         left.orientation = .horizontal
         left.spacing = 9
 
-        let chips = NSStackView(views: c.flags.map { chip($0.symbol, $0.text, tint: c.tint) })
+        let chips = NSStackView(views: c.flags.map { chip($0, tint: c.tint) })
         chips.orientation = .horizontal
         chips.spacing = 6
 
@@ -606,30 +648,42 @@ final class OverlayPanel: NSPanel {
 
     // MARK: Byggeklosser
 
-    /// Merkelapp for et aktivt valg, i listas farge
-    private func chip(_ symbolName: String, _ label: String, tint: NSColor) -> NSView {
-        let fg = tint.blended(withFraction: 0.35, of: .white) ?? tint
-        let icon = NSImageView(image: symbol(symbolName, 10, .bold) ?? NSImage())
+    /// Merkelapp for et valg: i listas farge når det er på, som en svak kontur når det er av
+    private func chip(_ f: OverlayFlag, tint: NSColor) -> NSView {
+        let fg = f.on ? (tint.blended(withFraction: 0.35, of: .white) ?? tint) : NSColor(white: 1, alpha: 0.3)
+        let icon = NSImageView(image: symbol(f.symbol, 10, .bold) ?? NSImage())
         icon.contentTintColor = fg
-        let t = text(label, .systemFont(ofSize: 11.5, weight: .semibold), fg)
+        let font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        let t = text(f.text, font, fg)
+        fixWidth(t, font: font, variants: [f.text] + f.variants)
         let b = box(icon, t, insets: NSEdgeInsets(top: 3, left: 8, bottom: 3, right: 9),
-                    bg: tint.withAlphaComponent(0.2), radius: 10, border: tint.withAlphaComponent(0.55))
+                    bg: f.on ? tint.withAlphaComponent(0.2) : .clear, radius: 10,
+                    border: f.on ? tint.withAlphaComponent(0.55) : NSColor(white: 1, alpha: 0.12))
         b.spacing = 5
         return b
     }
 
+    /// Gir teksten bredden til den lengste varianten, så nabovisningene ikke flytter seg når den endres
+    private func fixWidth(_ t: NSTextField, font: NSFont, variants: [String]) {
+        let w = variants.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }.max() ?? 0
+        t.translatesAutoresizingMaskIntoConstraints = false
+        t.widthAnchor.constraint(equalToConstant: w + 4).isActive = true
+    }
+
     /// Tastetopp + forklaring; dempet når tasten ikke gjelder akkurat nå
-    private func hint(_ key: String, _ label: String, enabled: Bool) -> NSView {
-        let k = text(key, .systemFont(ofSize: 11, weight: .semibold), .white)
+    private func hint(_ h: OverlayHint) -> NSView {
+        let k = text(h.key, .systemFont(ofSize: 11, weight: .semibold), .white)
         k.alignment = .center
         let cap = box(k, insets: NSEdgeInsets(top: 2, left: 6, bottom: 2, right: 6),
                       bg: NSColor(white: 1, alpha: 0.13), radius: 5, border: NSColor(white: 1, alpha: 0.2))
         cap.widthAnchor.constraint(greaterThanOrEqualToConstant: 22).isActive = true
-        let l = text(label, .systemFont(ofSize: 11.5), NSColor(white: 1, alpha: 0.62))
+        let font = NSFont.systemFont(ofSize: 11.5)
+        let l = text(h.label, font, NSColor(white: 1, alpha: 0.62))
+        if !h.variants.isEmpty { fixWidth(l, font: font, variants: [h.label] + h.variants) }
         let row = NSStackView(views: [cap, l])
         row.orientation = .horizontal
         row.spacing = 6
-        row.alphaValue = enabled ? 1 : 0.35
+        row.alphaValue = h.enabled ? 1 : 0.35
         return row
     }
 
